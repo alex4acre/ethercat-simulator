@@ -1,2 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /* EtherCAT Simulator: what is particular to this app (colors and basic elements: framework/base.css). */
+main { grid-template-columns: 1fr; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.toolbar .ops { display: flex; gap: 12px; flex-wrap: wrap; }
+.toolbar .ops label { white-space: nowrap; cursor: pointer; }
+td.wrap { white-space: pre-wrap; word-break: break-all; max-width: 40ch; }
+.bad { color: var(--err, #c00); font-weight: 600; }
+.toolbar .ops input { margin: 0 2px 0 0; vertical-align: middle; }
+.toolbar .ui-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 8.5em; }

@@ -9,4 +9,4 @@ build.log
 __pycache__/
 *.pyc
 # development data (fake mode)
-data/
+/data/

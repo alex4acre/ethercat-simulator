@@ -1,12 +1,25 @@
 # EtherCAT Simulator
 
-Stands in for the EtherCAT master's Data Layer tree and logs every access
+Stands in for the EtherCAT master's Data Layer tree and logs every access.
+
+**0.1.0 is a probe:** it serves a read-only recording of a real master (X3 at .22, 2026-12-10: 3 devices -
+XCS2 SoE drive 1001, XB_EC_12 1002, Elmo Titan 1003) at the master's own Data Layer addresses, owns the master's two
+realtime areas with the recorded memory maps, and logs every access (reads with their arguments, writes, metadata,
+browse, and changes of the output process data). Its purpose: see what MOTION (axis profiles) and the PLC do with
+the master, so the simulator can answer it. Process data stays at its recorded values (no drive behaviour yet).
+
+**It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
+the EtherCAT master app is NOT installed. After installing, connect the realtime plug once over SSH:
+
+    sudo snap connect ecat-sim:datalayer-shm rexroth-automationcore:datalayer-shm
+    sudo snap restart ecat-sim
 
 A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseline (version in `.baseline`).
 
 - **Web UI / REST:** `https://<ctrlx>/ecat-sim` (sidebar entry "EtherCAT Simulator"); REST under `/ecat-sim/api/v1`, protected by the ctrlX proxy (bearer token).
-- **Data Layer:** `ecat-sim/counter` (uint64), `ecat-sim/setpoint` (float64, writable), `ecat-sim/state` (JSON string).
-- **Configuration:** `ecat-sim/config.json` in the app data of the active configuration (Settings → Manage app data); saved with ctrlX configurations and backups.
+- **Data Layer:** the recorded `fieldbuses/ethercat/master/...` tree and its 73 types; own nodes `ecat-sim/state` (JSON string), `ecat-sim/accesses` (uint64).
+- **Settings:** `ecat-sim/config.json` in the app data of the active configuration (`cycle_ms`, default 4).
+- **Access log:** `$SNAP_COMMON/logs/access-<start>.jsonl`, one JSON object per access; Download button on the page.
 
 ## Layout
 
@@ -14,9 +27,15 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | --- | --- |
 | `app/__init__.py` | the app's identity: name, title, environment prefix, development port |
 | `app/main.py` | start-up: app data folder, Data Layer (or the fake), nodes, web server |
-| `app/core.py` | configuration and the worker: replace the example logic here |
+| `app/core.py` | settings, the simulated master, the access log file |
+| `app/sim.py` | the simulated master's answers (recorded values, SoE/CoE/online info from the recorded devices, process images) and the access log; no Data Layer library needed |
+| `app/dlnodes.py` | Sim on the Data Layer: types, nodes, catch-all, realtime areas, cyclic copy |
+| `app/shm.py` | realtime memory owner through the library's C API (ctypes), process image values |
+| `app/recording.py`, `app/data/master.jsonl` | the recording the app serves |
+| `recordings/<device-date>/` | raw read-only recordings (REST, Data Layer client, drive dumps, the running ENI/ini) |
+| `tools/` | recording tools: `ecat_record.py` (REST), `dl_record.py` + `dl_json.py` (Data Layer client, run in a 24.04 container), `drive_dump.py` (SoE/CoE), `make_recording.py` (merge -> app/data/master.jsonl) |
 | `app/provider.py` | the app's own Data Layer nodes |
-| `app/fake.py` | the simulated ctrlX: the nodes the app uses, as the device gives them |
+| `app/fake.py` | the simulated ctrlX for development; demo accesses for the page |
 | `app/web.py` | REST routes |
 | `app/framework/`, `www/framework/`, `tests/framework/` | **ctrlx-baseline framework: don't edit here** (change ctrlx-baseline, then `check.py --sync-framework`) |
 | `www/` | the UI (plain HTML/JS/CSS, no build step) |
@@ -39,3 +58,11 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 Bump `version` in `snap/snapcraft.yaml` and `pyproject.toml` for every build you install.
 Install: ctrlX web UI → Settings → Apps → enable "Allow installation from unknown source" → Install from file.
 Logs: `sudo snap logs -f ecat-sim` over SSH (app output does not always reach the web Logbook).
+
+## Making a new recording (all read-only)
+
+    python3 tools/ecat_record.py https://<ctrlx> recordings/<x>/rest.txt
+    # paths.json from rest.txt (nodes, types, areas), then in the 24.04 container (smtest):
+    python3 dl_record.py paths.json dl.jsonl && python3 dl_json.py dl.jsonl rest.txt
+    python3 tools/drive_dump.py https://<ctrlx> recordings/<x>/drives.txt <SoE dictionary.xml> 0:soe 1:coe 2:coe
+    python3 tools/make_recording.py recordings/<x>

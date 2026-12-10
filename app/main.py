@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: MIT
 
-"""EtherCAT Simulator: Stands in for the EtherCAT master's Data Layer tree and logs every access
+"""EtherCAT Simulator: stands in for the EtherCAT master's Data Layer tree and logs every access.
 
-In the snap: UI at https://<ctrlx>/ecat-sim, configuration in the app data of the active
-configuration (ecat-sim/config.json), Data Layer nodes under ecat-sim/...
+The app takes the place of the EtherCAT master app (only one app can own its paths): install it only on a ctrlX
+without the EtherCAT master app. It serves the recorded master (app/data/master.jsonl) and its realtime areas;
+the realtime areas need the datalayer-shm plug, connected by hand:
+    sudo snap connect ecat-sim:datalayer-shm rexroth-automationcore:datalayer-shm
+
+In the snap: UI at https://<ctrlx>/ecat-sim, settings in the app data of the active configuration
+(ecat-sim/config.json), access log in $SNAP_COMMON/logs.
 
 Development with a simulated ctrlX:  ECAT_SIM_FAKE=1 python3 -m app.main
                                      -> http://127.0.0.1:12387/ecat-sim/?token=dev
-(more settings in app/framework/runtime.py)
 """
 
 import os
@@ -15,7 +19,7 @@ import os
 import app
 from app import web
 from app.core import Core
-from app.fake import FakeBus
+from app.fake import FakeBus, demo_accesses
 from app.framework.runtime import Runtime
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,7 +33,8 @@ def main():
     dl = rt.start_datalayer(fake=FakeBus)
     rt.at_stop(dl.close)
 
-    core = Core(data_dir, dl.bus, log=rt.log)
+    recording = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "master.jsonl")
+    core = Core(data_dir, dl.bus, recording, rt.common_dir("logs"), log=rt.log)
     rt.at_stop(core.stop)
     if dl.provider is not None:
         from app.framework.provider import NodeRegistry
@@ -37,8 +42,10 @@ def main():
         registry = NodeRegistry(dl.provider, app.NAME, log=rt.log)
         register(registry, core)
         rt.at_stop(registry.clear)
-    core.start()
-    rt.log(f"Configuration: {core.settings.path}")
+        core.serve(dl.system, dl.provider)
+    elif rt.fake:
+        demo_accesses(core.sim)
+    rt.log(f"Configuration: {core.settings.path}; access log: {core.log_path}")
 
     web.core = core
     web.RequestHandler.www_dir = rt.bundled("www")

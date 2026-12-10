@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
-"""Unit tests against the simulated ctrlX (no Data Layer library needed):  python3 -m unittest -q
-(tests/framework/ tests the framework copy the app ships)."""
+"""Unit tests without the Data Layer library:  python3 -m unittest -q
+(tests/integration/dl_check.py checks the Data Layer side; tests/framework/ the framework copy the app ships)."""
 
 import json
 import os
@@ -12,44 +12,117 @@ import urllib.error
 import urllib.request
 
 import app
-from app import web
+from app import shm, web
 from app.core import ConfigError, Core
 from app.fake import FakeBus
 from app.framework.web import TcpServer
+from app.recording import Recording
+from app.sim import MASTER, RT, Sim, autoinc_pos, idn_text
 
 BASE = "/" + app.NAME
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "app", "data", "master.jsonl")
+REC = Recording(DATA)
+SOE = MASTER + "device_access/soe/parameter"
+
+
+def soe_req(idn, flags="value", pos=0, data=None):
+    r = {"addressType": "autoincrement", "address": (-pos) & 0xFFFF, "driveNumber": 0, "elementFlags": flags,
+         "idn": idn, "maxLength": 1024}
+    if data is not None:
+        r["data"] = data
+    return {"request": r}
+
+
+class SimTest(unittest.TestCase):
+
+    def setUp(self):
+        self.sim = Sim(REC)
+
+    def test_recorded_value_and_errors(self):
+        a = self.sim.read(MASTER + "admin/fieldbus_status/master_state")
+        self.assertEqual((a.result, a.kind), ("OK", "fbs"))
+        self.assertEqual(a.type_address, "types/ethercat/master/master_state")
+        self.assertEqual(self.sim.read(MASTER + "no/such").result, "INVALID_ADDRESS")
+        # a node that needs arguments, read without them: the recorded error
+        self.assertEqual(self.sim.read(SOE).result, "TYPE_MISMATCH")
+
+    def test_soe_read_write(self):
+        a = self.sim.read(SOE, soe_req(76))
+        self.assertEqual(a.result, "OK")
+        self.assertEqual(a.value["response"]["data"], [0x41, 0])
+        self.assertEqual(self.sim.read(SOE, soe_req(76, "attribute")).result, "OK")
+        self.assertEqual(self.sim.write(SOE, soe_req(76, data=[0x42, 0])).result, "OK")
+        self.assertEqual(self.sim.read(SOE, soe_req(76)).value["response"]["data"], [0x42, 0])
+        self.assertEqual(self.sim.read(SOE, soe_req(76, pos=3)).result, "FAILED")      # no device there
+        self.assertEqual(self.sim.read(SOE, soe_req(9999)).result, "FAILED")           # not on this drive
+
+    def test_online_info_by_both_address_types(self):
+        a = self.sim.read(MASTER + "device_access/slave_online_info", {"request": {"addressType": "autoincrement", "address": 0xFFFE}})
+        self.assertEqual(a.value["response"]["ethercatAddr"], 1003)
+        self.assertEqual(autoinc_pos({"addressType": "fixed", "address": 1002}, REC.slaves), 1)
+
+    def test_writes_are_stored(self):
+        p = MASTER + "admin/fieldbus_status/master_state"
+        self.assertEqual(self.sim.write(p, {"request": {"newState": "init"}}).result, "OK")
+        a = self.sim.read(p)
+        self.assertEqual((a.kind, a.value), ("json", {"request": {"newState": "init"}}))
+
+    def test_process_image(self):
+        self.assertEqual(self.sim.read(RT + "input/data/Master/States.Current").value, 8)      # OP, as recorded
+        self.sim.write(RT + "input/data/Master/States.Current", 2)
+        v = self.sim.areas["input"]["vars"]["Master/States.Current"]
+        self.assertEqual(shm.get(self.sim.image("input"), v), 2)
+        old = self.sim.image("output")
+        new = bytearray(old)
+        first = min(self.sim.areas["output"]["vars"].values(), key=lambda v: v["bitoffset"])
+        new[first["bitoffset"] // 8] ^= 1 << (first["bitoffset"] % 8)
+        self.assertIn(first["name"], self.sim.output_changes(old, bytes(new)))
+
+    def test_log(self):
+        self.sim.read(SOE, soe_req(76))
+        e = self.sim.log_since(0)[-1]
+        self.assertEqual((e["op"], e["path"], e["result"]), ("read", SOE, "OK"))
+        self.assertIn("S-0-0076", e["answer"])
+        self.assertEqual(self.sim.summary()[0]["calls"], 1)
+
+    def test_served_paths_leave_the_areas_to_the_library(self):
+        paths = self.sim.served_paths()
+        self.assertNotIn(RT + "input", paths)
+        self.assertNotIn(RT + "input/map", paths)
+        self.assertIn(MASTER + "admin/fieldbus_status/master_state", paths)
+
+    def test_values_in_images(self):
+        img = bytearray(4)
+        shm.put(img, {"name": "w", "bitoffset": 8, "bitsize": 16, "type": "types/plc/uint"}, 0x1234)
+        shm.put(img, {"name": "b", "bitoffset": 3, "bitsize": 1, "type": "types/plc/bool"}, True)
+        self.assertEqual(img, bytearray([0x08, 0x34, 0x12, 0]))
+        self.assertEqual(shm.get(bytes(img), {"name": "w", "bitoffset": 8, "bitsize": 16, "type": "types/plc/uint"}), 0x1234)
+        self.assertEqual(idn_text(0x8000 + 4000), "P-0-4000")
 
 
 class CoreTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.core = Core(os.path.join(self.dir.name, app.NAME), FakeBus(), log=lambda m: None)
-        self.path = self.core.settings.path
+        self.core = Core(os.path.join(self.dir.name, app.NAME), FakeBus(), DATA, os.path.join(self.dir.name, "logs"),
+                         log=lambda m: None)
 
     def tearDown(self):
         self.core.stop()
         self.dir.cleanup()
 
-    def test_defaults_without_a_file(self):
-        self.assertEqual(self.core.config["setpoint"], 0.0)
-
-    def test_update_saves(self):
-        self.core.update_config({"setpoint": 2})
-        with open(self.path) as f:
-            self.assertEqual(json.load(f)["setpoint"], 2.0)
-
-    def test_bad_values_are_refused(self):
-        for bad in ({"setpoint": "x"}, {"setpoint": True}, {"cycle_s": 0}, {"other": 1}):
+    def test_settings(self):
+        self.assertEqual(self.core.config["cycle_ms"], 4.0)
+        self.core.update_config({"cycle_ms": 2})
+        for bad in ({"cycle_ms": 0}, {"cycle_ms": "x"}, {"other": 1}):
             with self.assertRaises(ConfigError):
                 self.core.update_config(bad)
 
-    def test_file_replaced_from_outside_is_reloaded(self):
-        self.core.update_config({"setpoint": 1})
-        with open(self.path, "w") as f:
-            json.dump({"setpoint": 7.5, "note": "from a backup"}, f)
-        self.assertTrue(self.core.settings.reload_if_changed())
-        self.assertEqual(self.core.config["setpoint"], 7.5)
+    def test_log_file(self):
+        self.core.sim.read(SOE, soe_req(76))
+        with open(self.core.log_path) as f:
+            self.assertEqual(json.loads(f.readline())["path"], SOE)
 
 
 class WebTest(unittest.TestCase):
@@ -57,8 +130,8 @@ class WebTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory()
-        web.core = Core(cls.dir.name, FakeBus(), log=lambda m: None)
-        web.RequestHandler.www_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "www")
+        web.core = Core(cls.dir.name, FakeBus(), DATA, os.path.join(cls.dir.name, "logs"), log=lambda m: None)
+        web.RequestHandler.www_dir = os.path.join(ROOT, "www")
         cls.server = TcpServer(("127.0.0.1", 0), web.RequestHandler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -73,32 +146,37 @@ class WebTest(unittest.TestCase):
 
     def call(self, method, path, body=None):
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.base + path, data=data, method=method,
+        req = urllib.request.Request(self.base + BASE + "/api/v1" + path, data=data, method=method,
                                      headers={"Content-Type": "application/json"})
         try:
             with self.opener.open(req, timeout=5) as r:
-                return r.status, json.loads(r.read() or b"null")
+                raw = r.read()
+                return r.status, json.loads(raw) if raw and r.headers.get_content_type() == "application/json" else raw
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"null")
 
-    def test_page_and_framework_files_are_served(self):
-        for path in ("/", "/framework/ctrlx.js", "/framework/base.css", "/app.js"):
+    def test_page_is_served(self):
+        for path in ("/", "/framework/ctrlx.js", "/framework/ui.js", "/app.js", "/style.css"):
             with self.opener.open(self.base + BASE + path, timeout=5) as r:
                 self.assertEqual(r.status, 200, path)
 
-    def test_config_round_trip(self):
-        self.assertEqual(self.call("PATCH", BASE + "/api/v1/config", {"setpoint": 3.5}), (200, web.core.config))
-        self.assertEqual(self.call("GET", BASE + "/api/v1/config")[1]["setpoint"], 3.5)
-        status, body = self.call("PATCH", BASE + "/api/v1/config", {"setpoint": "high"})
-        self.assertEqual(status, 400)
-        self.assertIn("setpoint", body["error"])
+    def test_state_log_summary(self):
+        web.core.sim.read(SOE, soe_req(77))
+        status, s = self.call("GET", "/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(s["recording"]["slaves"], 3)
+        status, log = self.call("GET", "/log?since=0")
+        self.assertTrue(any(e["path"] == SOE for e in log["entries"]))
+        self.assertTrue(self.call("GET", "/summary")[1])
+        status, raw = self.call("GET", "/log/file")
+        self.assertEqual(status, 200)
+        self.assertIn(b"soe/parameter", raw)
+        self.assertEqual(self.call("DELETE", "/log")[0], 204)
 
-    def test_node_read_write(self):
-        self.assertEqual(self.call("GET", BASE + "/api/v1/node?path=demo/flag"), (200, {"path": "demo/flag", "value": False}))
-        self.assertEqual(self.call("PUT", BASE + "/api/v1/node?path=demo/flag", {"value": True})[1]["value"], True)
-        status, body = self.call("GET", BASE + "/api/v1/node?path=no/such")
-        self.assertEqual((status, body["code"]), (502, "DL_INVALID_ADDRESS"))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_images(self):
+        status, vars_ = self.call("GET", "/image/input")
+        self.assertEqual(status, 200)
+        names = [v["name"] for v in vars_]
+        self.assertIn("Master/States.Current", names)
+        self.assertEqual(self.call("PUT", "/image/input", {"name": "Master/States.Current", "value": 4})[0], 200)
+        self.assertEqual(self.call("PUT", "/image/input", {"name": "nope", "value": 4})[0], 404)

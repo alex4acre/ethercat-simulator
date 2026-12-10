@@ -11,37 +11,15 @@
 <body>
   <header>
     <h1>EtherCAT Simulator</h1>
-    <span id="conn" class="chip">...</span>
+    <span id="conn" class="chip" title="Connection of the app to the ctrlX Data Layer">...</span>
   </header>
   <div id="banner" class="banner" hidden></div>
 
   <main>
-    <section class="card">
-      <h2>State</h2>
-      <dl class="grid">
-        <dt>Counter</dt><dd id="counter">-</dd>
-        <dt>Uptime</dt><dd id="uptime">-</dd>
-      </dl>
-    </section>
-
-    <section class="card">
-      <h2>Setpoint</h2>
-      <p class="hint">Also writable as the Data Layer node <code>ecat-sim/setpoint</code>.</p>
-      <div id="settings"></div>
-    </section>
-
-    <section class="card">
-      <h2>Data Layer node</h2>
-      <div class="row">
-        <input id="path" type="text" placeholder="e.g. framework/metrics/system/cpu-utilisation-percent">
-        <button id="read">Read</button>
-      </div>
-      <div class="row">
-        <input id="value" type="text" placeholder="value as JSON, e.g. true, 1.5, &quot;text&quot;, [1,2]">
-        <button id="write">Write</button>
-      </div>
-      <pre id="result"></pre>
-    </section>
+    <div id="status"></div>
+    <div id="log"></div>
+    <div id="summary"></div>
+    <div id="images"></div>
   </main>
   <script src="framework/ctrlx.js"></script>
   <script src="framework/ui.js"></script>

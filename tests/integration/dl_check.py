@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 
-"""Checks the app's Data Layer nodes (app/provider.py) against the REAL ctrlX Data Layer library with a local broker
-(no ctrlX needed). Needs Ubuntu 24.04 (the library needs GLIBCXX_3.4.31):
+"""Checks the simulated master against the REAL ctrlX Data Layer library with a local broker (no ctrlX needed):
+types, nodes, reads with arguments (SoE), writes, the catch-all, both realtime areas and the cyclic copy.
+Needs Ubuntu 24.04 (the library needs GLIBCXX_3.4.31):
 
-    ctrlx-baseline/tools/dl_container.sh check <app folder>       (runs tests/framework/dl_check.py first)
-
-or by hand:  apt install ./ctrlx-datalayer-*.deb;  python3 -m venv v;  v/bin/pip install ctrlx-datalayer ctrlx-fbs
-             v/bin/python tests/integration/dl_check.py
+    DL_CONTAINER=smtest ctrlx-baseline/tools/dl_container.sh check <app folder>
 """
 
+import ctypes
 import json
 import os
 import sys
@@ -17,6 +16,7 @@ import tempfile
 import time
 
 import ctrlxdatalayer
+from ctrlxdatalayer.variant import Result, Variant
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 import app  # noqa: E402
@@ -24,9 +24,10 @@ from app.core import Core  # noqa: E402
 from app.framework.bus import BusError, DatalayerBus  # noqa: E402
 from app.framework.provider import NodeRegistry  # noqa: E402
 from app.provider import register  # noqa: E402
+from app.sim import MASTER, RT  # noqa: E402
 
-R = app.NAME
 failures = []
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "app", "data", "master.jsonl")
 
 
 def check(cond, text):
@@ -35,33 +36,135 @@ def check(cond, text):
         failures.append(text)
 
 
+def open_user(system, address):
+    """A memory user (as MOTION or the PLC would open the area): returns (lib, user handle)."""
+    import ctrlxdatalayer.clib
+    lib = ctrlxdatalayer.clib.libcomm_datalayer
+    vp = ctypes.c_void_p
+    lib.DLR_factoryOpenMemory.argtypes = [vp, ctypes.POINTER(vp), ctypes.c_char_p]
+    lib.DLR_factoryOpenMemory.restype = ctypes.c_int32
+    lib.DLR_userBeginAccess.argtypes = [vp, ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)), ctypes.c_uint32]
+    lib.DLR_userBeginAccess.restype = ctypes.c_int32
+    lib.DLR_userEndAccess.argtypes = [vp]
+    lib.DLR_userEndAccess.restype = ctypes.c_int32
+    lib.DLR_factoryCloseMemory.argtypes = [vp, vp]
+    user = vp()
+    r = lib.DLR_factoryOpenMemory(system.factory().get_handle(), ctypes.byref(user), address.encode())
+    return lib, user, r
+
+
+def user_access(lib, user, revision, size, write: bytes = None):
+    p = ctypes.POINTER(ctypes.c_uint8)()
+    r = lib.DLR_userBeginAccess(user, ctypes.byref(p), revision)
+    if r != 0:
+        return r, None
+    try:
+        if write is not None:
+            ctypes.memmove(p, write, len(write))
+            return 0, None
+        return 0, ctypes.string_at(p, size)
+    finally:
+        lib.DLR_userEndAccess(user)
+
+
 def main():
     system = ctrlxdatalayer.system.System("")
     system.start(True)                         # with a broker: this is the local Data Layer
     provider = system.factory().create_provider("ipc://")
-    check(provider.start() == ctrlxdatalayer.variant.Result.OK, "provider started with a local broker")
+    check(provider.start() == Result.OK, "provider started with a local broker")
     bus = DatalayerBus(system, "ipc://")
     tmp = tempfile.TemporaryDirectory()
-    core = Core(tmp.name, bus, log=print)
-    registry = NodeRegistry(provider, R, log=print)
+    core = Core(tmp.name, bus, DATA, os.path.join(tmp.name, "logs"), log=print)
+    registry = NodeRegistry(provider, app.NAME, log=print)
     register(registry, core)
-    core.start()
-    time.sleep(0.5)
+    core.serve(system, provider)
+    time.sleep(1.0)
+    st = core.dl.status
     try:
-        check(bus.is_connected(), "client connected")
-        children = bus.browse(R)
-        check(sorted(children) == ["counter", "setpoint", "state"], f"browse {R} -> {children}")
-        check(isinstance(bus.read(f"{R}/counter"), int), "read counter (uint64)")
-        check(bus.read(f"{R}/setpoint") == 0.0, "read setpoint (float64)")
-        bus.write(f"{R}/setpoint", 4.25)
-        check(core.config["setpoint"] == 4.25 and bus.read(f"{R}/setpoint") == 4.25, "write setpoint through the Data Layer")
-        state = json.loads(bus.read(f"{R}/state"))
-        check(state.get("setpoint") == 4.25, f"read state (JSON string) -> {state}")
+        check(st["nodes"] == len(core.sim.served_paths()) and not st["rejected"], f"nodes served: {st['nodes']}, refused: {st['rejected'][:5]}")
+        own = [t for t in core.sim.rec.types if not t.startswith("types/datalayer/")]
+        check(st["types"] == len(own), f"types registered: {st['types']} of {len(own)} (types/datalayer/* are the broker's)")
+        check(all("not created" not in v for v in st["areas"].values()) and len(st["areas"]) == 2, f"areas: {st['areas']}")
+        check(st["catch_all"] == "registered", f"catch-all: {st['catch_all']}")
+
+        kids = bus.browse(MASTER.rstrip("/"))
+        check({"admin", "device_access", "realtime_data"} <= set(kids), f"browse master instance -> {kids}")
+        m = bus.metadata(MASTER + "admin/fieldbus_status/master_state")
+        check(m["references"].get("readType") == "types/ethercat/master/master_state", f"metadata master_state -> {m['references']}")
+        v = bus.read(MASTER + "admin/fieldbus_status/master_state")
+        check(isinstance(v, dict), f"read master_state (flatbuffers -> JSON) -> {v}")
+
+        r = bus.read_args(MASTER + "device_access/soe/parameter", {"request": {
+            "addressType": "autoincrement", "address": 0, "driveNumber": 0, "elementFlags": "value", "idn": 76,
+            "maxLength": 1024}})
+        check(r.get("response", {}).get("data") == [0x41, 0], f"read S-0-0076 with arguments -> {r}")
+        bus.write_json(MASTER + "device_access/soe/parameter", {"request": {
+            "addressType": "autoincrement", "address": 0, "driveNumber": 0, "elementFlags": "value", "idn": 76,
+            "maxLength": 1024, "data": [0x42, 0]}})
+        r = bus.read_args(MASTER + "device_access/soe/parameter", {"request": {
+            "addressType": "autoincrement", "address": 0, "driveNumber": 0, "elementFlags": "value", "idn": 76,
+            "maxLength": 1024}})
+        check(r.get("response", {}).get("data") == [0x42, 0], f"S-0-0076 after writing it -> {r}")
+        info = bus.read_args(MASTER + "device_access/slave_online_info", {"request": {
+            "addressType": "autoincrement", "address": 0}})
+        check(info.get("response", {}).get("ethercatAddr") == 1001, "slave_online_info of position 0 -> 1001")
         try:
-            bus.write(f"{R}/counter", 5)
-            check(False, "writing the read-only counter is refused")
+            bus.read_args(MASTER + "device_access/soe/parameter", {"request": {
+                "addressType": "autoincrement", "address": 0xFFFF, "driveNumber": 0, "elementFlags": "value",
+                "idn": 76, "maxLength": 1024}})
+            check(False, "SoE read of a device without SoE fails")
         except BusError as e:
-            check(e.code == "DL_PERMISSION_DENIED", f"writing the read-only counter is refused ({e.code})")
+            check(True, f"SoE read of a position without recorded parameters fails ({e.code})")
+
+        try:
+            bus.read(MASTER + "not/recorded/path")
+            check(False, "an unrecorded path is refused")
+        except BusError as e:
+            check(e.code == "DL_INVALID_ADDRESS", f"an unrecorded path is refused ({e.code})")
+        check(any(e["path"] == MASTER + "not/recorded/path" for e in core.sim.log_since(0, 100000)),
+              "the unrecorded path is in the access log")
+
+        cur = bus.read(RT + "input/data/Master/States.Current")
+        check(cur == 8, f"read process data node Master/States.Current -> {cur}")
+        rinfo = bus.read(RT + "input/info")
+        check(rinfo.get("sizeBytes") == core.sim.areas["input"]["size"], f"input area info (from the library) -> {rinfo}")
+        rmap = bus.read(RT + "output/map")
+        n_out = len(core.sim.areas["output"]["vars"])
+        check(len(rmap.get("variables", [])) == n_out, f"output map has {len(rmap.get('variables', []))} variables ({n_out} recorded)")
+
+        # the realtime areas as MOTION would use them
+        a_in, a_out = core.sim.areas["input"], core.sim.areas["output"]
+        lib, user, r = open_user(system, RT + "input")
+        check(r == 0, f"open input area as a user ({r})")
+        time.sleep(0.1)
+        r, data = user_access(lib, user, a_in["revision"], a_in["size"])
+        check(r == 0 and data == core.sim.image("input"), f"user reads the input image ({r})")
+        core.sim.write(RT + "input/data/Master/States.Current", 4)
+        time.sleep(0.1)
+        r, data = user_access(lib, user, a_in["revision"], a_in["size"])
+        v = a_in["vars"]["Master/States.Current"]
+        check(r == 0 and data[v["bitoffset"] // 8] == 4, "a changed input variable reaches the area")
+        lib.DLR_factoryCloseMemory(system.factory().get_handle(), user)
+
+        lib, user, r = open_user(system, RT + "output")
+        check(r == 0, f"open output area as a user ({r})")
+        time.sleep(0.1)
+        new = bytearray(core.sim.image("output"))
+        first = sorted(a_out["vars"].values(), key=lambda x: x["bitoffset"])[0]
+        new[first["bitoffset"] // 8] ^= 0xFF
+        r, _ = user_access(lib, user, a_out["revision"], a_out["size"], bytes(new))
+        check(r == 0, f"user writes the output area ({r})")
+        time.sleep(0.2)
+        check(core.sim.image("output") == bytes(new), "the output change reaches the simulator's image")
+        rt = [e for e in core.sim.log_since(0, 100000) if e["op"] == "rt-output"]
+        check(bool(rt) and first["name"] in rt[-1]["args"], f"output change logged: {rt[-1]['args'] if rt else None}")
+        lib.DLR_factoryCloseMemory(system.factory().get_handle(), user)
+        check(st["cycles"] > 50 and not st["rt_error"], f"realtime cycles {st['cycles']}, error: {st['rt_error']!r}")
+
+        ops = {e["op"] for e in core.sim.log_since(0, 100000)}
+        check({"read", "write", "metadata", "browse"} <= ops, f"logged operations: {sorted(ops)}")
+        with open(core.log_path) as f:
+            check(sum(1 for _ in f) == core.sim.count, "the log file has every access")
     finally:
         registry.clear()
         core.stop()

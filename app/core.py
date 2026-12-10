@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 
-"""The app's state: the configuration (config.json in the app data of the active configuration) and a cyclic worker.
+"""The app's state: settings (config.json in the app data of the active configuration), the simulated master
+(app/sim.py) and, on a ctrlX, its Data Layer side (app/dlnodes.py).
 
-Replace the example (a counter and a setpoint) with the app's own logic. The file handling (atomic writes, files
-replaced from outside) is in app/framework/appdata.py.
+The access log goes to <common>/logs/access-<start time>.jsonl (not into the configuration: it grows).
 """
 
 import os
@@ -11,8 +11,10 @@ import threading
 import time
 
 from app.framework.appdata import JsonFile
+from app.recording import Recording
+from app.sim import Sim
 
-DEFAULTS = {"setpoint": 0.0, "cycle_s": 1.0, "note": ""}
+DEFAULTS = {"cycle_ms": 4.0}
 
 
 class ConfigError(ValueError):
@@ -20,62 +22,59 @@ class ConfigError(ValueError):
 
 
 def validate(cfg: dict) -> dict:
-    """The complete configuration from a (partial) one; ConfigError if a value is wrong."""
     out = dict(DEFAULTS)
     for key, value in cfg.items():
         if key not in DEFAULTS:
             raise ConfigError(f"unknown setting {key!r}")
         out[key] = value
-    if isinstance(out["setpoint"], bool) or not isinstance(out["setpoint"], (int, float)):
-        raise ConfigError('"setpoint" must be a number')
-    out["setpoint"] = float(out["setpoint"])
-    if isinstance(out["cycle_s"], bool) or not isinstance(out["cycle_s"], (int, float)) or not 0.05 <= out["cycle_s"] <= 60:
-        raise ConfigError('"cycle_s" must be a number from 0.05 to 60')
-    if not isinstance(out["note"], str):
-        raise ConfigError('"note" must be text')
+    c = out["cycle_ms"]
+    if isinstance(c, bool) or not isinstance(c, (int, float)) or not 1 <= c <= 100:
+        raise ConfigError('"cycle_ms" must be a number from 1 to 100')
+    out["cycle_ms"] = float(c)
     return out
 
 
 class Core:
 
-    def __init__(self, data_dir: str, bus, log=print):
+    def __init__(self, data_dir: str, bus, recording_path: str, log_dir: str, log=print):
         self.bus = bus
         self.log = log
         self.lock = threading.RLock()
         self.settings = JsonFile(os.path.join(data_dir, "config.json"), validate, log)
-        self.counter = 0
         self.started = time.time()
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="worker", daemon=True)
+        self.recording_path = recording_path
+        os.makedirs(log_dir, exist_ok=True)
+        self.log_path = os.path.join(log_dir, time.strftime("access-%Y%m%d-%H%M%S.jsonl"))
+        self.sim = Sim(Recording(recording_path), self.log_path)
+        self.dl = None                     # DlNodes on a ctrlX
 
     @property
     def config(self) -> dict:
         return self.settings.data
 
-    # --- API used by web.py and provider.py -----------------------------------------------------------
+    def serve(self, system, provider):
+        """Publish the simulated master on the Data Layer."""
+        from app.dlnodes import DlNodes
+        self.dl = DlNodes(self.sim, system, provider, log=self.log, cycle_ms=self.config["cycle_ms"])
+        self.dl.start()
 
     def update_config(self, changes: dict) -> dict:
-        return self.settings.update(changes)
-
-    def set_setpoint(self, value: float) -> float:
-        return self.update_config({"setpoint": value})["setpoint"]
+        cfg = self.settings.update(changes)
+        if self.dl:
+            self.dl.cycle_ms = cfg["cycle_ms"]
+        return cfg
 
     def state(self) -> dict:
-        with self.lock:
-            return {"counter": self.counter, "setpoint": self.config["setpoint"],
-                    "uptime_s": round(time.time() - self.started, 1), "connected": self.bus.is_connected()}
-
-    # --- worker ------------------------------------------------------------------------------------
-
-    def start(self):
-        self._thread.start()
-
-    def _run(self):
-        while not self._stop.wait(self.config["cycle_s"]):
-            with self.lock:
-                self.counter += 1
+        rec = self.sim.rec
+        s = {"uptime_s": round(time.time() - self.started, 1), "connected": self.bus.is_connected(),
+             "recording": {"file": os.path.basename(self.recording_path), "types": len(rec.types),
+                           "nodes": len(rec.nodes), "slaves": len(rec.slaves), "soe": len(rec.soe),
+                           "coe": len(rec.coe_entries)},
+             "accesses": self.sim.count, "log_file": self.log_path, "cycle_ms": self.config["cycle_ms"],
+             "served": self.dl.status if self.dl else None}
+        return s
 
     def stop(self):
-        self._stop.set()
-        if self._thread.is_alive():
-            self._thread.join(5)
+        if self.dl:
+            self.dl.stop()
+        self.sim.close()

@@ -1,9 +1,10 @@
 name: ecat-sim
 title: EtherCAT Simulator
-version: 1.0.0
+version: 0.1.0
 summary: Stands in for the EtherCAT master's Data Layer tree and logs every access
 description: |
-  Stands in for the EtherCAT master's Data Layer tree and logs every access
+  Stands in for the EtherCAT master's Data Layer tree and logs every access.
+  Replaces the EtherCAT master app: install it only where that app is not installed.
   Web UI at https://<ctrlx>/ecat-sim (sidebar entry "EtherCAT Simulator"), Data Layer nodes under ecat-sim/...,
   configuration in the app data of the active configuration (ecat-sim/config.json).
 base: core24
@@ -25,6 +26,7 @@ apps:
       - network
       - network-bind          # needed to listen on the proxy's unix socket; without it: 502 "Waiting for app to start"
       - datalayer
+      - datalayer-shm         # realtime areas; connect by hand: sudo snap connect ecat-sim:datalayer-shm rexroth-automationcore:datalayer-shm
       - active-solution
     slots:
       - package-assets
@@ -104,6 +106,9 @@ plugs:
     interface: content
     content: datalayer
     target: $SNAP_DATA/.datalayer
+  datalayer-shm:
+    interface: shared-memory
+    shared-memory: datalayer-shm
 
 lint:
   ignore:
