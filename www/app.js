@@ -32,7 +32,8 @@ function drawStatus(s) {
     ["Recording", `${r.file}: ${r.nodes} nodes, ${r.types} types`, "The real master's tree, recorded read-only"],
     ["Recorded devices", `${r.slaves} on the bus, ${r.soe} SoE parameters, ${r.coe} CoE entries`, "Answers to slave_online_info, SoE and CoE requests"],
     ["Nodes served", d ? `${d.nodes} nodes, ${d.types} types` + (d.rejected.length ? `, ${d.rejected.length} refused: ${d.rejected.slice(0, 5).join(", ")}` : "") : "not on a Data Layer (development mode)", "Registered at the master's own addresses"],
-    ["Realtime areas", areas, "realtime_data/input and output; need the datalayer-shm plug"],
+    ["Realtime plug", s.plug, s.plug === "not connected" ? "datalayer-shm is not connected: no realtime areas, but every Data Layer access is still logged" : "datalayer-shm, needed for the realtime areas"],
+    ["Realtime areas", areas, "realtime_data/input and output, as MOTION and the PLC use them"],
     ["Unrecorded paths", d ? d.catch_all : "–", "Catch-all under fieldbuses/ethercat/master/** so accesses to unknown paths are logged too"],
     ["Realtime cycles", d ? String(d.cycles) + (d.rt_error ? ` (error: ${d.rt_error})` : "") : "–", "Copies between the process images and the areas"],
     ["Cycle time", UI.field(String(s.cycle_ms), async (t) => {
@@ -59,10 +60,12 @@ const pauseBtn = h("button", { class: "ui-btn", title: "Stop updating the list (
 } }, "Pause");
 const downloadBtn = h("button", { class: "ui-btn", title: "Download the whole access log of this run (JSON lines)",
   onclick: () => { location.href = API + "/log/file?token=" + encodeURIComponent(TOKEN); } }, UI.icon("download"), " Download");
+const reportBtn = h("button", { class: "ui-btn", title: "Download one file with everything for the test: status, every access, calls per node, what was written, process images and MOTION's axis profiles and axes as they are now (also saved on the device)",
+  onclick: () => { location.href = API + "/report?token=" + encodeURIComponent(TOKEN); } }, UI.icon("save"), " Report");
 const clearBtn = h("button", { class: "ui-btn", title: "Clear the list on the page (the log file keeps everything)", onclick: async () => {
   await api("DELETE", "/log"); entries = []; drawLog(); loadSummary();
 } }, UI.icon("delete"), " Clear");
-$("log").replaceChildren(UI.section("Access log", h("div", {}, h("div", { class: "toolbar" }, filterCard, opBoxes, pauseBtn, downloadBtn, clearBtn), logBody),
+$("log").replaceChildren(UI.section("Access log", h("div", {}, h("div", { class: "toolbar" }, filterCard, opBoxes, pauseBtn, reportBtn, downloadBtn, clearBtn), logBody),
   { key: "log", buttons: [countBadge] }));
 
 function drawLog() {

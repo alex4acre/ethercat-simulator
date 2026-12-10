@@ -173,6 +173,17 @@ class WebTest(unittest.TestCase):
         self.assertIn(b"soe/parameter", raw)
         self.assertEqual(self.call("DELETE", "/log")[0], 204)
 
+    def test_report(self):
+        web.core.sim.write(SOE, soe_req(326, data=[1, 0, 0, 0]))
+        status, raw = self.call("GET", "/report")
+        self.assertEqual(status, 200)
+        r = raw if isinstance(raw, dict) else json.loads(raw)
+        self.assertEqual(r["plug_datalayer_shm"], "not in a snap (development mode)")
+        self.assertIn({"pos": 0, "idn": 326, "data": [1, 0, 0, 0]}, r["written"]["soe"])
+        self.assertTrue(any(a["path"] == SOE for a in r["accesses"]))
+        self.assertIn("motion/state/opstate", r["motion_snapshot"])
+        self.assertTrue(os.path.exists(r["saved_as"]))
+
     def test_images(self):
         status, vars_ = self.call("GET", "/image/input")
         self.assertEqual(status, 200)

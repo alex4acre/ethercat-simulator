@@ -161,6 +161,9 @@ def main():
         lib.DLR_factoryCloseMemory(system.factory().get_handle(), user)
         check(st["cycles"] > 50 and not st["rt_error"], f"realtime cycles {st['cycles']}, error: {st['rt_error']!r}")
 
+        rep = core.report()
+        check(rep["accesses"] and "motion/state/opstate" in rep["motion_snapshot"] and os.path.exists(rep["saved_as"]),
+              f"report made with {len(rep['accesses'])} accesses, snapshot {list(rep['motion_snapshot'])[:3]}")
         ops = {e["op"] for e in core.sim.log_since(0, 100000)}
         check({"read", "write", "metadata", "browse"} <= ops, f"logged operations: {sorted(ops)}")
         with open(core.log_path) as f:

@@ -9,10 +9,16 @@ browse, and changes of the output process data). Its purpose: see what MOTION (a
 the master, so the simulator can answer it. Process data stays at its recorded values (no drive behaviour yet).
 
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
-the EtherCAT master app is NOT installed. After installing, connect the realtime plug once over SSH:
+the EtherCAT master app is NOT installed.
 
-    sudo snap connect ecat-sim:datalayer-shm rexroth-automationcore:datalayer-shm
-    sudo snap restart ecat-sim
+The realtime areas need the `datalayer-shm` plug. The page shows whether ctrlX connected it at install ("Realtime plug").
+If not (connecting it by hand needs SSH: `sudo snap connect ecat-sim:datalayer-shm rexroth-automationcore:datalayer-shm`),
+the app still serves and logs every Data Layer access, only without the realtime areas.
+
+**Report** (button on the page, `GET /ecat-sim/api/v1/report`): one JSON file with the plug and area status, every access,
+calls per node, what was written (nodes, SoE parameters, CoE objects), both process images and a snapshot of MOTION's
+side read at that moment (`axisprofile/...`, `motion/axs/...`, `motion/cfg`, `motion/state/opstate`). Also saved in
+`$SNAP_COMMON/logs/report-*.json`.
 
 A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseline (version in `.baseline`).
 

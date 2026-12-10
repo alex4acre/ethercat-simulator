@@ -8,11 +8,13 @@ active configuration's load/save hooks: app/framework/web.py).
   GET    /log/file              the whole access log file of this run (JSON lines)
   DELETE /log                   clear the log shown on the page (the file keeps everything)
   GET    /summary               calls per operation and node
+  GET    /report                everything for the test in one JSON file (also saved next to the access log)
   GET    /image/<input|output>  process image variables with their values
   PUT    /image/input           {"name", "value"}: set an input variable (e.g. a drive's status word)
   GET    /config, PATCH /config settings (cycle_ms)
 """
 
+import json
 import os
 
 import app
@@ -29,6 +31,7 @@ class RequestHandler(ApiHandler):
         ("GET", r"/log/file", "get_log_file"),
         ("DELETE", r"/log", "clear_log"),
         ("GET", r"/summary", "get_summary"),
+        ("GET", r"/report", "get_report"),
         ("GET", r"/image/(input|output)", "get_image"),
         ("PUT", r"/image/input", "put_input"),
         ("GET", r"/config", "get_config"),
@@ -54,6 +57,11 @@ class RequestHandler(ApiHandler):
     def clear_log(self):
         core.sim.clear_log()
         self.no_content()
+
+    def get_report(self):
+        r = core.report()
+        body = json.dumps(r, indent=1).encode()
+        self.send_file(body, os.path.basename(r["saved_as"]), "application/json")
 
     def get_summary(self):
         self.send_json(200, core.sim.summary())
