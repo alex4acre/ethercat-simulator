@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.boschrexroth.com/ctrlx-automation/ctrlx-core/apps/package-manifest/package-manifest.v1.6.schema.json",
+  "version": "1.0.0",
+  "id": "ecat-sim",
+  "services": {
+    "proxyMapping": [
+      {
+        "name": "ecat-sim.web",
+        "url": "/ecat-sim",
+        "binding": "unix://{$SNAP_DATA}/package-run/ecat-sim/web.sock",
+        "restricted": [
+          "/ecat-sim/api"
+        ]
+      }
+    ]
+  },
+  "menus": {
+    "sidebar": [
+      {
+        "id": "ecat-sim",
+        "title": "EtherCAT Simulator",
+        "icon": "bosch-ic-automation",
+        "link": "/ecat-sim/?token=${bearertoken}",
+        "target": "embedded",
+        "items": []
+      }
+    ],
+    "overview": [
+      {
+        "id": "ecat-sim",
+        "title": "EtherCAT Simulator",
+        "description": "Stands in for the EtherCAT master's Data Layer tree and logs every access",
+        "icon": "bosch-ic-automation",
+        "link": "/ecat-sim/?token=${bearertoken}"
+      }
+    ]
+  },
+  "commands": {
+    "activeConfiguration": {
+      "load": [
+        {
+          "id": "ecat-sim",
+          "subject": "EtherCAT Simulator configuration",
+          "url": "/ecat-sim/api/v1/admin/cfg/load"
+        }
+      ],
+      "save": [
+        {
+          "id": "ecat-sim",
+          "subject": "EtherCAT Simulator configuration",
+          "url": "/ecat-sim/api/v1/admin/cfg/save"
+        }
+      ]
+    }
+  },
+  "configuration": {
+    "appDirectories": [
+      {
+        "name": "ecat-sim",
+        "description": "EtherCAT Simulator configuration",
+        "icon": "bosch-ic-automation",
+        "copyOnLoad": true,
+        "writeProtected": false
+      }
+    ],
+    "appPrivateFiles": [
+      "^ecat-sim/.*\\.tmp$"
+    ]
+  }
+}

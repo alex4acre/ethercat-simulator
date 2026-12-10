@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ecat-sim"
+version = "1.0.0"
+description = "Stands in for the EtherCAT master's Data Layer tree and logs every access"
+requires-python = ">=3.10"
+dependencies = [
+    "ctrlx-datalayer<=3.6",
+    "ctrlx-fbs"
+]
+
+[project.scripts]
+app-main = "app.main:main"
+
+[tool.setuptools]
+packages = ["app"]
