@@ -1,0 +1,387 @@
+# ecat-sim 0.2: EtherCAT core + WebAssembly device modules
+
+Status: **draft for review**, 2026-12-11. Nothing here is built yet.
+
+## 1. Goal
+
+ecat-sim stands in for the EtherCAT master on a ctrlX CORE, so that MOTION, the PLC and other apps see a bus
+with drives and I/O that don't exist. 0.1.2 proved it on the X3 at .22: MOTION booted the axis profile, cleared
+the drive error with S-0-0099, enabled the simulated XCS2 and moved the axis.
+
+0.1.2 has two limits this design removes:
+
+- **It can only replay the bus it recorded.** The master's answers (device list, config info, variable lists,
+  process image layout) are a recording of the real bus on .22.
+- **Device behaviour is built into the app.** Each new device type, firmware or behaviour would need a new
+  build.
+
+0.2 splits the app in two:
+
+- the **core**, which only simulates the EtherCAT interface and builds every answer from an ENI;
+- **device modules**, one WebAssembly program per device profile. Each module gets the device's own data (.par,
+  ESI) and settings, and runs sandboxed.
+
+The longer aim (from 2026-12-11): emulate a whole system, so a drive can be commissioned and the machine run with
+real limits, later with simple physics, before hardware exists.
+
+**Out of scope for 0.2:**
+- the EtherCAT wire (frames, timing, real devices);
+- EoE / SIP, i.e. DRIVE Connect and DRIVE Engineering talking to a simulated drive. That needs a SIP endpoint
+  later, see §12;
+- several masters (instances).
+
+## 2. Overview
+
+```
+ MOTION / PLC / apps
+        |  Data Layer (fieldbuses/ethercat/master/instances/ethercatmaster/...)
+        |  realtime areas input / output (shared memory, 4 ms)
++-------v--------------------------------------------------------------+
+| ecat-sim CORE (Python, part of the app; changes rarely)              |
+|  - master tree + types, master and device state machines             |
+|  - bus from the ENI: devices, addresses, process image layout        |
+|  - answers master calls (slave_config_info, slave_status, ...)       |
+|  - routes mailbox calls (SoE, CoE) to the device's module            |
+|  - every cycle: output image -> modules -> input image               |
+|  - access log, report, page, storage                                 |
+|                                                                      |
+|  WebAssembly host (wasmtime): one sandboxed instance per device      |
+|   +-------------------+ +-------------------+ +--------------------+ |
+|   | soe-servo.wasm    | | io-coupler.wasm   | | my-gripper.wasm    | |
+|   | + XCS2 .par       | | + XB-EC-12/XI ESI | | (AI-written, any   | |
+|   | + settings        | | + settings        | |  device)           | |
+|   +-------------------+ +-------------------+ +--------------------+ |
++----------------------------------------------------------------------+
+```
+
+The rule is **code per profile, data per device:**
+- one `soe-servo.wasm` serves every SoE ServoDrive;
+- the XCS2 is that module plus its .par;
+- a firmware change or another ctrlX DRIVE means a new .par, not new code;
+- a new behaviour means a new or updated `.wasm`, uploaded on the page;
+- the app itself is rebuilt only when the core changes.
+
+## 3. The core
+
+### 3.1 The bus comes from an ENI
+
+The bus is defined by an ENI (the same file I/O Engineering or io-config writes, the file the real master runs).
+It is uploaded on the page, or taken over from the running master before it is switched off.
+
+From the ENI the core builds:
+
+| What | From the ENI | Checked against the 0.1.2 recordings |
+| --- | --- | --- |
+| Devices, positions, addresses | `Slave/Info` (Name, PhysAddr, AutoIncAddr, VendorId, ProductCode, RevisionNo) | slave_address_mapping, slave_config_info |
+| Process image layout | `ProcessImage/Inputs|Outputs/Variable` (Name, DataType, BitSize, BitOffs) + the 9 `Master/...` variables | realtime areas info/map: 103/103 and 63/63 matched on 12-09 |
+| Per-device PDO ranges | `ProcessData/Send|Recv` (BitStart, BitLength) | slave_config_info processDataIn/Out |
+| Mailbox protocols | `Mailbox` (CoE, SoE, EoE, FoE) | slave_config_info mbxProtocols |
+| Startup parameters | `InitCmds` (CoE SDO writes, SoE IDN writes per transition) | passed to the module at the PS / SO transitions |
+| Cycle time | ENI/ini `CycleTimeUs` | Master/Task.CycleTime |
+
+**The 0.1.2 recordings become regression tests.** The core, fed `master-22-1210.xml` (3 devices) and
+`master-22-1211.xml` (XCS2 only), must give the same answers the real master gave. Each difference is either fixed
+or listed as known.
+
+### 3.2 What stays recorded
+
+These come from the master and don't depend on the bus, so the core keeps them as recorded data shipped with the
+app:
+- the master's type schemas (73 types, bfbs);
+- the node tree's metadata and operations;
+- the fixed nodes.
+
+They belong to the EtherCAT master version that was recorded, 1.18+ on .22.
+
+### 3.3 Master calls the core answers itself
+
+These are the calls seen in the 0.1.x logs:
+- `slave_address_mapping`;
+- `slave_config_info`;
+- `slave_status`;
+- `slave_online_info`;
+- `master_status`;
+- `admin/fieldbus_status/...`;
+- `distributed_clock/config_info|online_info`;
+- `slave_variables/config_info` (served on write);
+- `coe/profile_channel_info`;
+- the realtime areas.
+
+Addressing works as on the real master: `fixedphysical` and `autoincrement`, the address either at the top level or
+inside `addressedRequest`.
+
+### 3.4 Mailbox routing
+
+| Call | Goes to | If the module doesn't support it |
+| --- | --- | --- |
+| `soe/parameter` read/write (all elements) | module `mailbox` | `Ecat SoE: Does not exist` |
+| `coe/sdo`, `coe/object_dictionary_list`, `coe/object_description`, `coe/entry_description` | module `mailbox` | `Ecat CoE: ...` as the real master |
+| `eoe/*`, `foe/*`, `aoe/*`, `voe/*` | module `mailbox` if it declares the protocol | `Ecat <x>oE: Protocol not supported` |
+
+The error texts are the real master's, so clients react as they would on a real bus.
+
+### 3.5 State machines and failure
+
+- **The master** goes INIT → PREOP → SAFEOP → OP, as requested through `master_status`. The ENI's InitCmds go to
+  the modules at each transition (e.g. SoE IDN writes in PS).
+- **A module that fails** (trap, step budget used up, error at init) puts its device in the state a lost device has
+  on the real master:
+  - not OP;
+  - its inputs frozen;
+  - `slave_status` reports the error.
+
+  The rest of the bus keeps running. The page shows the reason and offers **Restart device**. How MOTION reacts to
+  a device dropping off is to be observed on .22.
+
+### 3.6 The cycle
+
+Every cycle (default: the ENI cycle time, 4 ms on .22):
+1. Read the output area (what MOTION and the PLC wrote).
+2. For each running device, call `cycle(outputs, inputs, dt)` with that device's own slice of the image (its PDO
+   range from the ENI).
+3. Write the input area.
+
+0.1.2 runs this loop in Python with about 1 ms of work per cycle. 0.2 adds one WebAssembly call per device. The
+spike (§10) measures whether 10 devices fit into 4 ms on the X3.
+
+## 4. Device modules
+
+### 4.1 Module file
+
+One upload, `<name>-<version>.ecsm` (a zip):
+
+```
+module.json        description (below)
+module.wasm        the code
+data/...           optional default data (e.g. a default .par, ESI files)
+README.md          optional: what the module simulates, its settings
+```
+
+`module.json`:
+
+```json
+{
+  "name": "soe-servo",
+  "version": "1.0.0",
+  "abi": 1,
+  "title": "SoE ServoDrive (ctrlX DRIVE, IndraDrive)",
+  "matches": [{"vendorId": 36, "protocols": ["SoE"]}],
+  "mailbox": ["SoE"],
+  "data": [{"key": "par", "title": "Parameter file", "types": [".par"], "per": "device", "required": true}],
+  "settings": [
+    {"key": "physics", "title": "Physics", "type": "bool", "default": false,
+     "note": "Off: actual position = command position. On: load model below."},
+    {"key": "inertia", "title": "Load inertia", "type": "float", "unit": "kg m²", "default": 0.001},
+    {"key": "friction", "title": "Viscous friction", "type": "float", "unit": "Nm s/rad", "default": 0.0001},
+    {"key": "command_ms", "title": "Command execution time", "type": "float", "unit": "ms", "default": 100}
+  ]
+}
+```
+
+The page builds each device's settings table from `settings`.
+
+### 4.2 Assigning modules to devices
+
+- **Automatically:** for each ENI device, the core picks the module whose `matches` fits the device's identity
+  (vendor, product, revision, protocols). The most specific match wins.
+- **By hand:** the page can assign a module to a device.
+- **Unassigned devices** stay on the bus as "no module". The master answers for them, their process data stays 0,
+  and mailbox calls get `Protocol not supported`.
+
+### 4.3 Module interface (ABI 1)
+
+Buffers pass as (pointer, length) in the module's memory. The module exports `alloc`/`free` so the host can place
+them.
+
+**The module exports:**
+
+| Function | When | In | Out |
+| --- | --- | --- | --- |
+| `abi_version() -> i32` | load | | 1 |
+| `init(cfg) -> i32` | device start | JSON: device identity, ENI device section (PDOs, InitCmds), process data layout, settings, data files (bytes) | 0 or error code; message via `log` |
+| `transition(from, to) -> i32` | state changes | ESM states | 0 or error |
+| `cycle(out_ptr, out_len, in_ptr, in_len, dt_us) -> i32` | every cycle in SAFEOP/OP | outputs (read) | inputs (written in place) |
+| `mailbox(req) -> resp` | each SoE/CoE call | JSON request (as on the Data Layer) | JSON response or `{"error": "Ecat SoE: ..."}` |
+| `settings(json) -> i32` | a setting changes on the page | new settings | 0 or error |
+| `state() -> json` | the page polls (≤ 2/s) | | what the page shows: values, parameters, physics state |
+
+**The host gives the module exactly two imports:**
+- `log(level, ptr, len)`: into the access log;
+- `now_us() -> i64`: monotonic time.
+
+There is no WASI: no files, no network, no clock beyond `now_us`, no randomness, no environment. A module can only
+change its own device's inputs and its own answers.
+
+The process data passes as raw bytes, the device's own slice laid out by the ENI. Mailbox calls and `init`/`state`
+pass JSON, because they are rare and easy to debug.
+
+### 4.4 Sandbox and limits
+
+| Limit | Value | On violation |
+| --- | --- | --- |
+| Memory per instance | 32 MB | instance trap → device failed |
+| Steps per `cycle` | wasmtime "fuel", sized so one cycle ≤ ~0.5 ms on the X3 (spike sets the number) | device failed |
+| Steps per `mailbox` / `init` / `state` | generous (≈ 50 ms) | call answers an error; repeated → failed |
+| Imports | `log`, `now_us` only | a module needing anything else does not load |
+
+**Why this answers "I can't vet AI-written modules":** what a module can do is limited by the runtime, not by
+reviewing its code. The worst a bad module can do is simulate its own device wrongly. It can't reach:
+- the Data Layer;
+- other devices;
+- the controller's files;
+- the network.
+
+### 4.5 Writing modules
+
+Modules are written in Rust and compiled with `cargo build --target wasm32-unknown-unknown`. AssemblyScript or C
+work too, as long as the exports match. A small Rust helper crate (`ecat-sim-module`) gives:
+- the exports;
+- JSON and buffer handling;
+- typed access to the process data by variable name.
+
+With it, a module is mostly its behaviour. Modules are tested on the VM with the same wasmtime the app uses, so
+there is no snap build for module work.
+
+## 5. Modules shipped with the app
+
+They are ordinary module files in the app's defaults. Uploading a newer version replaces them.
+
+### 5.1 soe-servo: SoE ServoDrive (XCS2 first)
+
+The behaviour proven in 0.1.2, moved to Rust:
+
+- **Parameters** come from the device's .par (all elements: value, attribute, name, unit, min, max). Writes are kept
+  per device; the page can save the device's parameters back as a .par.
+- **Procedure commands** (attribute bit 19):
+  - write 3: data status 7, then 3 after `command_ms`, and the command change bit (S-0-0135 bit 5) is set;
+  - write 0: the status clears;
+  - write 1: interrupted.
+
+  Per functions manual R911425358, ch. 8.3.
+- **S-0-0099** clears the simulated errors.
+- **Status word** from the control word (S-0-0134/0135):
+  - Ab (10) / AF (11);
+  - bit 3 "follows command values";
+  - operation mode;
+  - error bit 13 when a simulated error is pending.
+- **Diagnostic number** as the real drive codes it: A0012 = 0xC00A0012. 0.1.2 used 0xC009, which is wrong.
+- **Physics off:** actual position = command position, actual velocity from the position change, torque 0.
+- **Physics on** (0.3, see §7): position and velocity loop with the gains from the .par, the load model from the
+  settings, and limits checked with the drive's F-errors.
+
+### 5.2 io-coupler: XB-EC-12 with XI modules
+
+- **Data:** the ESI files of the coupler and of the XI modules: io-config's ESIs XB-EC-12, XI110116, XI112108,
+  XI211116, XI422202, XI522001, XI190202, …
+- **Slots:** the ENI flattens the slots into the coupler's PDOs. The configured module list reaches the device in its
+  CoE InitCmds (0xF030). The module checks it against the ESI and answers 0xF050 (detected modules) the same.
+- **CoE:** the object dictionary from the ESIs with their defaults; SDO writes are kept.
+- **Process data:**
+  - inputs are set on the page per channel (checkbox for digital, number for analog);
+  - outputs are shown;
+  - setting `loopback`: output channel n → input channel n where both exist.
+- **Coupler values:** UP/UL supply voltages (24.0 V) and state bits as on the real coupler (recorded on .22, 12-10).
+
+### 5.3 Later: cia402
+
+A CiA 402 drive (the Elmo Titan on .22 used it): 0x6040/0x6041 state machine, modes, actual values.
+
+## 6. Storage
+
+Everything is in the app's data in the active configuration, so it is saved and loaded with ctrlX configurations
+and backups, as the baseline asks:
+
+```
+ecat-sim/
+  config.json                 core settings (cycle, which ENI)
+  bus/eni.xml, bus/eni.ini    the bus
+  modules/<name>/<version>/   module.json, module.wasm, data/
+  devices.json                per device (by ENI name): module, version, settings
+  devices/<name>/             per-device data (.par) and the parameters written at runtime
+```
+
+## 7. Physics (0.3, inside soe-servo)
+
+Per axis, run in 1 ms substeps inside each 4 ms cycle:
+
+```
+position loop   v_cmd = Kv · (x_cmd − x) + v_ff                  Kv: S-0-0104
+velocity loop   T_cmd = Kp · (v_cmd − v) + Ki ∫(v_cmd − v) dt    Kp, Tn: S-0-0100, S-0-0101
+torque limit    |T_cmd| ≤ T_max                                  S-0-0092 (bipolar torque limit)
+load            J · dv/dt = T_cmd − b·v − T_coulomb·sign(v) − T_gravity
+```
+
+- **Inputs to the drive:** actual position, actual velocity and actual torque now come from the model, and the
+  following error is real.
+- **Limits from the .par:**
+  - position limits S-0-0049/0050;
+  - velocity limit S-0-0091;
+  - following error monitoring S-0-0159.
+
+  A violation raises the drive's F-error: error bit set, diagnostic number shown, the drive switches off torque as
+  the real one does. S-0-0099 clears it once the cause is gone.
+- **Scaling:** position units and the motor/feed constants come from the .par (S-0-0076…0079, S-0-0103, S-0-0121…0123).
+- **Settings per device:** physics on/off, inertia, friction (viscous, Coulomb), gravity torque.
+
+Coupling devices to each other (a sensor that switches at an axis position, a conveyor) needs data passing between
+modules through the core. That is a later step, and it will be designed when the single-axis model works.
+
+## 8. The page
+
+These are baseline 1.1 UI components; settings are shown as tables (Setting | Value | Note).
+
+| Section | Content |
+| --- | --- |
+| Status | as today: core, plug, cycles, master state, errors |
+| Bus | one row per ENI device: position, address, name, identity, module + version, state (OP / failed / no module), restart |
+| Device (click a row) | **Parameters:** searchable table (SoE IDN or CoE index, name, value, unit, min/max), editable; **Settings:** the module's settings table; **Process data:** inputs (editable where the module allows), outputs |
+| Modules | installed modules (name, version, matches, used by), upload `.ecsm`, remove |
+| Bus file | upload ENI (+ ini), or "take over from the running master" |
+| Access log | as today (filter, Report, Download) |
+
+## 9. Permissions
+
+| Permission | Allows |
+| --- | --- |
+| `ecat-sim.r` | see everything, download the report |
+| `ecat-sim.rw` | change settings, device parameters and process inputs |
+| `ecat-sim.rw.modules` | upload/remove modules, upload the ENI, assign modules |
+
+Give `rw.modules` only to users who may change the simulated system. Thanks to the sandbox (§4.4) that is about
+correctness, not about the controller's safety.
+
+## 10. Spike before 0.2 (step 2)
+
+A small arm64 snap on .22 answers four questions:
+1. Does `wasmtime` (Python package, arm64 wheel) run inside the snap under ctrlX confinement, and how big is it?
+2. What does one `cycle` call cost on the X3, measured with 1, 10 and 30 instances at 4 ms?
+3. Do fuel limits and traps work as described (an endless loop marks the device failed, the cycle keeps time)?
+4. Does a minimal Rust module work end to end: build on the VM, upload, answer one SoE read?
+
+If wasmtime doesn't fit, the alternative is the `wasmer` Python package. If no runtime fits, the fallback is code
+modules in separate processes with restricted rights, with less isolation. This would be decided then.
+
+## 11. Plan
+
+| Step | Content |
+| --- | --- |
+| 0.1.3 (optional) | 0.1.2 fixes: diagnostic prefix 0xC00A, actual velocity from position change, torque 0 |
+| spike | §10 |
+| 0.2.0 | core from the ENI (regression tests against the recordings), WebAssembly host, soe-servo in Rust (0.1.2 behaviour), page: bus + device + modules + bus file, storage, permissions |
+| 0.2.x | io-coupler (XB-EC-12 + XI), parameters saved as .par |
+| 0.3.0 | physics in soe-servo |
+| later | cia402; module-to-module data; SIP endpoint for DRIVE Connect / DRIVE Engineering (§12) |
+
+## 12. Open points
+
+1. **SIP for DRIVE Connect and DRIVE Engineering.** Both reach drives with SIP (TCP 35021), not through the
+   Data Layer. A module would need a network endpoint. That breaks the "no network" sandbox rule, so the core
+   would own the socket and pass SIP requests to the module as mailbox calls. Before deciding:
+   - a Wireshark capture of DRIVE Engineering ↔ the real XCS2;
+   - find out whether DRIVE Connect accepts a manually added address on the core.
+2. **MOTION's reaction to a failed device** (§3.5): observe it on .22.
+3. **The status word bit 0 toggle** of the real XCS2 (0x8800/0x8801) is not understood. MOTION didn't need it in
+   0.1.2.
+4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
+   change them; the app would then need a new recording.
+5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.
