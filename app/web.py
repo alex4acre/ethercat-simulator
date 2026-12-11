@@ -14,7 +14,9 @@ active configuration's load/save hooks: app/framework/web.py).
   GET    /config, PATCH /config settings (cycle_ms)
   GET    /bus                   the bus (ENI source, devices) and its modules
   PUT    /bus                   {"eni_b64", "ini_b64"}: a new ENI (+ ini) for the bus      (rw.modules)
-  DELETE /bus                   back to the built-in bus                                   (rw.modules)
+  PUT    /bus/source            {"source": "configuration" | "builtin"}: which bus to simulate     (rw.modules)
+                                (an ENI downloaded by I/O Engineering arrives through the master's
+                                fieldbus_config node and is saved with the master's configuration)
   PUT    /modules               body = a .ecsm module file                                 (rw.modules)
   DELETE /modules/<name>        remove an uploaded module                                  (rw.modules)
   PATCH  /devices/<name>        {"module": name|""|null} (rw.modules), {"settings": {...}} (rw)
@@ -73,7 +75,7 @@ class RequestHandler(ApiHandler):
         ("PATCH", r"/config", "patch_config"),
         ("GET", r"/bus", "get_bus"),
         ("PUT", r"/bus", "put_bus"),
-        ("DELETE", r"/bus", "delete_bus"),
+        ("PUT", r"/bus/source", "put_bus_source"),
         ("PUT", r"/modules", "put_module"),
         ("DELETE", r"/modules/([^/]+)", "delete_module"),
         ("PATCH", r"/devices/([^/]+)", "patch_device"),
@@ -102,9 +104,12 @@ class RequestHandler(ApiHandler):
             raise HttpError(400, "eni_b64 / ini_b64 must be base64")
         self.send_json(200, core.put_eni(eni, ini))
 
-    def delete_bus(self):
+    def put_bus_source(self):
         self.need("modules")
-        self.send_json(200, core.delete_eni())
+        src = self.read_json().get("source")
+        if src not in ("configuration", "builtin"):
+            raise HttpError(400, 'source must be "configuration" or "builtin"')
+        self.send_json(200, core.set_bus_source(src))
 
     def put_module(self):
         self.need("modules")

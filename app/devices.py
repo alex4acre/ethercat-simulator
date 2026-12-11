@@ -213,6 +213,23 @@ class DeviceSet:
             run.status, run.error = "failed", reason
             self.log(f"{run.device.name}: stopped: {reason}")
 
+    def transition(self, frm: int, to: int):
+        """The master changed state: every running module goes the same way (one step at a time)."""
+        up = [1, 2, 4, 8]
+        if frm == to or frm not in up or to not in up:
+            return
+        i, j = up.index(frm), up.index(to)
+        steps = [(up[k], up[k + 1]) for k in range(i, j)] if j > i else [(up[k], up[k - 1]) for k in range(i, j, -1)]
+        for run in self.runs:
+            if run.status != "running":
+                continue
+            try:
+                for a, b in steps:
+                    run.inst.transition(a, b)
+            except wasmhost.ModuleError as e:
+                run.status, run.error = "failed", str(e)
+                self.log(f"{run.device.name}: {e}")
+
     def mailbox(self, pos: int, protocol: str, op: str, request: dict):
         """The module's answer, or None when no running module handles this protocol for the device."""
         r = self.run_at(pos)

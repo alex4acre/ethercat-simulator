@@ -81,15 +81,17 @@ async function uploadEni() {
   const files = await pickFiles(".xml,.ini", true);
   const eni = files.find((f) => f.name.toLowerCase().endsWith(".xml")), ini = files.find((f) => f.name.toLowerCase().endsWith(".ini"));
   if (!eni) { if (files.length) banner("Pick the ENI (.xml), and its .ini with it if there is one"); return; }
-  if (!UI.confirmWrite(`Use ${eni.name}${ini ? " + " + ini.name : ""} as the bus`, RESTART)) return;
+  if (!UI.confirmWrite(`Use ${eni.name}${ini ? " + " + ini.name : ""} as the bus`, RESTART + " The ENI is saved as the EtherCAT master's configuration in the active configuration (the files there before are kept in ecat-sim/bus-backup)."))  return;
   const r = await api("PUT", "/bus", { eni_b64: await b64(eni), ini_b64: ini ? await b64(ini) : "" });
   banner(`Bus from ${eni.name}: ${r.devices.length} devices`, true);
   await loadBus();
 }
-async function builtinBus() {
-  if (!UI.confirmWrite("Go back to the built-in bus (X3 .22, XCS2)", RESTART)) return;
-  await api("DELETE", "/bus");
-  banner("Built-in bus", true);
+async function busSource(source) {
+  const what = source === "builtin" ? "Simulate the built-in bus (X3 .22, XCS2); the configured ENI stays where it is"
+    : "Simulate the bus of the active configuration (the EtherCAT master's ENI)";
+  if (!UI.confirmWrite(what, RESTART)) return;
+  await api("PUT", "/bus/source", { source });
+  banner(source === "builtin" ? "Built-in bus" : "Bus of the active configuration", true);
   await loadBus();
 }
 async function uploadModule() {
@@ -137,9 +139,10 @@ function moduleChoice(dev) {
 
 function drawBus() {
   const b = busData.bus, m = busData.modules;
-  const uploaded = b.source === "uploaded ENI";
+  const configured = !b.source.startsWith("built-in");
   const rows = [
-    ["Bus", b.source, uploaded ? "The ENI uploaded here (app data of the active configuration)" : "Upload an ENI to simulate another bus"],
+    ["Bus", b.source, configured ? "Download a new ENI from I/O Engineering (as to the real master) or upload one here"
+      : "The bus built into the app; 'Configured bus' simulates the ENI of the active configuration"],
     ["Cycle time", b.cycle_us ? `${b.cycle_us} µs` : "–", "From the ENI's ini (CycleTimeUs)"],
     ["Process image", b.input_bytes !== undefined ? `inputs ${b.input_bytes} bytes, outputs ${b.output_bytes} bytes` : "–", "realtime_data/input and output, laid out like the real master"],
     ["Module host", m ? m.host : "–", "WebAssembly runtime for the device modules; native = all devices in one call per cycle"],
@@ -216,7 +219,8 @@ async function loadBus() {
 
 $("bus").replaceChildren(UI.section("Bus", busHost, { key: "bus", buttons: [
   button("Upload ENI", "Simulate the bus of an ENI file (pick the .xml, and its .ini with it); kept in the active configuration", "upload", uploadEni),
-  button("Built-in bus", "Go back to the bus built into the app (X3 .22 with the XCS2)", "undo", builtinBus),
+  button("Configured bus", "Simulate the bus of the active configuration: the ENI the EtherCAT master would run (downloaded by I/O Engineering)", "folder", () => busSource("configuration")),
+  button("Built-in bus", "Simulate the bus built into the app (X3 .22 with the XCS2); the configured ENI is not touched", "undo", () => busSource("builtin")),
 ] }), deviceHost);
 $("modules").replaceChildren(UI.section("Device modules", modulesHost, { key: "modules", buttons: [
   button("Upload module", "Install a device module (.ecsm); it replaces an installed module of the same name", "upload", uploadModule),

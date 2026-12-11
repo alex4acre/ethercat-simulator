@@ -16,7 +16,8 @@ from app.framework.appdata import JsonFile
 from app.recording import Recording
 from app.sim import Sim
 
-DEFAULTS = {"cycle_ms": 4.0}
+DEFAULTS = {"cycle_ms": 4.0, "bus_source": "configuration"}
+BUS_SOURCES = ("configuration", "builtin")
 
 # What the report reads from the rest of the ctrlX when it is made (MOTION's side of the axis profiles)
 SNAPSHOT = ["axisprofile", "motion/state/opstate", "motion/axs", "motion/cfg"]
@@ -38,6 +39,8 @@ def validate(cfg: dict) -> dict:
     if isinstance(c, bool) or not isinstance(c, (int, float)) or not 1 <= c <= 100:
         raise ConfigError('"cycle_ms" must be a number from 1 to 100')
     out["cycle_ms"] = float(c)
+    if out["bus_source"] not in BUS_SOURCES:
+        raise ConfigError('"bus_source" must be "configuration" or "builtin"')
     return out
 
 
@@ -56,6 +59,10 @@ class Core:
         self.builtin_dir = os.path.dirname(recording_path)
         self.cache_dir = os.path.join(os.path.dirname(os.path.abspath(log_dir)), "compiled")
         self.recording = Recording(recording_path)
+        # where the EtherCAT master keeps its configuration in the active configuration (I/O Engineering downloads
+        # end up there); ecat-sim reads and writes the same files, so the bus stays when switching to the master
+        self.master_cfg_dir = os.path.join(os.path.dirname(os.path.abspath(data_dir)), "comm.ethercat.master",
+                                           "config", "ethercatmaster")
         self.dl = None                     # DlNodes on a ctrlX
         self._served_on = None             # (system, provider) once serve() ran
         self.sim = self._make_sim()
@@ -63,8 +70,29 @@ class Core:
 
     def _make_sim(self):
         self.eni_source, bus_model = self.load_bus()
-        return Sim(self.recording, self.log_path, bus=bus_model, data_dir=self.data_dir, builtin_dir=self.builtin_dir,
-                   app_log=self.log, cache_dir=self.cache_dir)
+        sim = Sim(self.recording, self.log_path, bus=bus_model, data_dir=self.data_dir, builtin_dir=self.builtin_dir,
+                  app_log=self.log, cache_dir=self.cache_dir)
+        sim.on_download = self._downloaded
+        sim.on_restart = lambda: threading.Thread(target=self._restart_later, name="bus-restart", daemon=True).start()
+        return sim
+
+    def _downloaded(self, eni: bytes, ini: bytes) -> str:
+        """An ENI written to the master's fieldbus_config (I/O Engineering, io-config): saved where the master keeps
+        it; applied when the master is asked for Op."""
+        try:
+            self.save_eni(eni, ini)
+            if self.config["bus_source"] != "configuration":
+                self.settings.update({"bus_source": "configuration"})
+            return ""
+        except OSError as e:
+            return str(e)
+
+    def _restart_later(self):
+        time.sleep(0.3)                    # let the master_state answer go out first
+        try:
+            self.restart("ENI downloaded to the master")
+        except Exception as e:
+            self.log(f"Restart after the download failed: {e}")
 
     def restart(self, why: str):
         """Build the bus and its devices again (new ENI, module, data file): like the real master reading a new
@@ -74,19 +102,26 @@ class Core:
             if self.dl:
                 self.dl.stop()
                 self.dl = None
-            self.sim.close()
+            old = self.sim
+            old.close()
             self.sim = self._make_sim()
+            with old.lock:                     # the access log goes on (page, counts, report)
+                self.sim.entries, self.sim.count, self.sim.counts = old.entries, old.count, old.counts
             if self._served_on:
                 self.serve(*self._served_on)
             return self.bus_state()
 
     def load_bus(self):
-        """The bus: bus/eni.xml (+ eni.ini) in the app data, else the built-in .22 bus (app/data/default-eni.*).
+        """The bus, first found of: the EtherCAT master's configuration in the active configuration
+        (comm.ethercat.master/config/ethercatmaster/ethercat.xml + .ini), ecat-sim's own bus/eni.xml (0.2.0 page
+        uploads), the built-in .22 bus (app/data/default-eni.*); setting bus_source "builtin" skips the first two.
         Returns (source text, Bus)."""
         from app.eni import Bus
-        for folder, source in ((os.path.join(self.data_dir, "bus"), "uploaded ENI"),
-                               (os.path.join(os.path.dirname(self.recording_path)), "built-in bus (X3 .22, XCS2)")):
-            name = "eni" if source == "uploaded ENI" else "default-eni"
+        candidates = [(self.builtin_dir, "default-eni", "built-in bus (X3 .22, XCS2)")]
+        if self.config.get("bus_source", "configuration") == "configuration":
+            candidates[:0] = [(self.master_cfg_dir, "ethercat", "active configuration (EtherCAT master's ethercat.xml)"),
+                              (os.path.join(self.data_dir, "bus"), "eni", "uploaded ENI (0.2.0)")]
+        for folder, name, source in candidates:
             xml = os.path.join(folder, name + ".xml")
             if os.path.exists(xml):
                 ini = os.path.join(folder, name + ".ini")
@@ -186,6 +221,21 @@ class Core:
 
     # --- bus file, modules, devices (app data; each change restarts the bus) ---------------------------------
 
+    def save_eni(self, eni: bytes, ini: bytes = b""):
+        """Write the ENI (+ ini) where the EtherCAT master keeps it; the files there before go to bus-backup/."""
+        os.makedirs(self.master_cfg_dir, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for name in ("ethercat.xml", "ethercat.ini"):
+            old = os.path.join(self.master_cfg_dir, name)
+            if os.path.exists(old):
+                backup = os.path.join(self.data_dir, "bus-backup")
+                os.makedirs(backup, exist_ok=True)
+                with open(old, "rb") as f:
+                    _write(os.path.join(backup, f"{stamp}-{name}"), f.read())
+        _write(os.path.join(self.master_cfg_dir, "ethercat.xml"), eni)
+        if ini:
+            _write(os.path.join(self.master_cfg_dir, "ethercat.ini"), ini)
+
     def put_eni(self, eni: bytes, ini: bytes = b"") -> dict:
         from app.eni import Bus
         try:
@@ -194,21 +244,14 @@ class Core:
             raise ValueError(f"not an ENI file: {e}")
         if not bus.devices:
             raise ValueError("the ENI has no devices")
-        folder = os.path.join(self.data_dir, "bus")
-        os.makedirs(folder, exist_ok=True)
-        _write(os.path.join(folder, "eni.xml"), eni)
-        if ini:
-            _write(os.path.join(folder, "eni.ini"), ini)
-        elif os.path.exists(os.path.join(folder, "eni.ini")):
-            os.remove(os.path.join(folder, "eni.ini"))
+        self.save_eni(eni, ini)
+        self.settings.update({"bus_source": "configuration"})
         return self.restart(f"new ENI with {len(bus.devices)} devices")
 
-    def delete_eni(self) -> dict:
-        for n in ("eni.xml", "eni.ini"):
-            p = os.path.join(self.data_dir, "bus", n)
-            if os.path.exists(p):
-                os.remove(p)
-        return self.restart("back to the built-in bus")
+    def set_bus_source(self, source: str) -> dict:
+        """"builtin": simulate the built-in bus (nothing is deleted); "configuration": the master's ENI again."""
+        self.settings.update({"bus_source": source})
+        return self.restart(f"bus source: {source}")
 
     def put_module(self, data: bytes) -> dict:
         from app import wasmhost
@@ -345,6 +388,7 @@ def collapse(entries) -> list:
 
 
 def _write(path: str, data: bytes):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "wb") as f:
         f.write(data)

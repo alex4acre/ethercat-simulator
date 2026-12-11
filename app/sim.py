@@ -29,6 +29,9 @@ from app.soe_drive import SoeDrive
 MASTER = "fieldbuses/ethercat/master/instances/ethercatmaster/"
 RT = MASTER + "realtime_data/"
 AREA_NODES = ("", "/info", "/map", "/maps-custom")   # served by the library for the memory owner
+STATE_NODE = MASTER + "admin/fieldbus_status/master_state"
+CONFIG_NODE = MASTER + "admin/fieldbus_config"
+ESM = {"init": 1, "preop": 2, "bootstrap": 3, "safeop": 4, "op": 8}      # EtherCAT states (Master/States.*)
 
 
 class Answer:
@@ -78,6 +81,10 @@ class Sim:
         self.generated = {}                        # path -> JSON value built from the bus
         self.slaves = dict(recording.slaves)       # bus position -> {"ethercatAddr", ...} for addressing
         self.rec_pos = {p: p for p in recording.slaves}   # bus position -> recorded position (same device)
+        self.state = {"currentState": "op", "requestedState": "op"}    # the master's state (simulated: no delay)
+        self.pending_config = None         # (eni, ini) downloaded in Init, applied when Op is requested
+        self.on_download = None            # core: save a downloaded ENI (eni, ini) -> error text or ""
+        self.on_restart = None             # core: rebuild the bus with the downloaded ENI (asynchronously)
         if self.master:
             self._apply_bus()
         self.clock = clock
@@ -147,6 +154,8 @@ class Sim:
     def cycle(self):
         """One bus cycle of the simulated devices (called by the realtime loop between its area copies)."""
         with self.lock:
+            if ESM.get(self.state["currentState"], 8) < ESM["safeop"]:
+                return                     # no process data exchange below SafeOp
             if self.devices:
                 self.devices.cycle()
             for d in self.drives.values():
@@ -226,6 +235,8 @@ class Sim:
         with self.lock:
             if path in self.written:
                 return self._json_answer(path, self.written[path], "readType", "written value")
+        if self.master and path == STATE_NODE:
+            return self._json_answer(path, {"response": dict(self.state)}, "readType", "master state")
         if path in self.generated:
             return self._json_answer(path, self.generated[path], "readType", "from the ENI")
         if node.get("read_result") != "OK":
@@ -244,6 +255,10 @@ class Sim:
 
     def write(self, path: str, value) -> Answer:
         node = self.nodes.get(path)
+        if self.master and path in (STATE_NODE, CONFIG_NODE) and node is not None:
+            a = self._state_write(value) if path == STATE_NODE else self._config_write(value)
+            self.log("write", path, _brief(value) if path == CONFIG_NODE else value, a)
+            return a
         if node is None:
             a = Answer("INVALID_ADDRESS", note="not a recorded node")
         else:
@@ -263,6 +278,56 @@ class Sim:
                     a = self._json_answer(path, value, "writeType", "stored")
         self.log("write", path, value, a)
         return a
+
+    # --- the master's state and configuration download (as I/O Engineering and io-config do it) ---------
+
+    def _state_write(self, value) -> Answer:
+        req = (value or {}).get("request") if isinstance(value, dict) else None
+        new = (req or {}).get("newState")
+        if new not in ESM:
+            return Answer("INVALID_VALUE", note=f"newState must be one of {', '.join(ESM)}")
+        with self.lock:
+            old = self.state["currentState"]
+            self.state = {"currentState": new, "requestedState": new}
+            self._set_master_vars()
+            if self.devices:
+                self.devices.transition(ESM[old], ESM[new])
+            restart = new == "op" and self.pending_config is not None
+        if restart and self.on_restart:
+            self.on_restart()            # the bus is rebuilt with the downloaded ENI after this answer
+        note = f"master {old} -> {new}" + (" (rebuilding the bus with the downloaded ENI)" if restart else "")
+        return self._json_answer(STATE_NODE, value, "writeType", note)
+
+    def _config_write(self, value) -> Answer:
+        from app.eni import Bus
+        req = (value or {}).get("request") if isinstance(value, dict) else None
+        if not isinstance(req, dict) or not isinstance(req.get("eni"), list):
+            return Answer("INVALID_VALUE", note='expected {"request": {"eni": [bytes], "ini": [bytes]}}')
+        if self.state["currentState"] != "init":
+            return Answer("FAILED", note=f"the master must be in Init to take a configuration (it is in {self.state['currentState']})")
+        try:
+            eni, ini = bytes(req["eni"]), bytes(req.get("ini") or [])
+            bus = Bus.parse(eni, ini)
+        except (ValueError, TypeError) as e:
+            return Answer("INVALID_VALUE", note=f"not an ENI: {e}")
+        except Exception as e:                # XML errors
+            return Answer("INVALID_VALUE", note=f"not an ENI: {e}")
+        err = self.on_download(eni, ini) if self.on_download else ""
+        if err:
+            return Answer("FAILED", note=f"ENI not saved: {err}")
+        m = Master(bus)
+        with self.lock:
+            self.pending_config = (eni, ini)
+            self.generated[CONFIG_NODE] = {"response": {"ini": list(ini), "eni": list(eni)}}
+            self.generated[MASTER + "admin/fieldbus_config/checksum"] = {"response": {"checksums": m.checksums()}}
+        return self._json_answer(CONFIG_NODE, value, "writeType",
+                                 f"ENI with {len(bus.devices)} devices saved; applied when the master goes to Op")
+
+    def _set_master_vars(self):
+        v = self.areas.get("input", {}).get("vars", {}) if hasattr(self, "areas") else {}
+        for name in ("Master/States.Current", "Master/States.Requested"):
+            if name in v:
+                shm.put(self.images["input"], v[name], ESM[self.state["currentState"]])
 
     def create(self, path: str, value) -> Answer:
         allowed = self.ops(path).get("create")
@@ -297,6 +362,8 @@ class Sim:
             a = self._module_answer(pos, "SoE", "read", req, t)
             if a is not None:
                 return a
+        if pos is None:
+            return None                  # addresses no device (e.g. slave_address_mapping): the node's own answer
         if self.master and pos not in self.rec_pos:
             return Answer("FAILED", note=f"position {pos}: {sub} not simulated for this device yet")
         rpos = self.rec_pos.get(pos, pos)
@@ -514,6 +581,14 @@ BUS_CALLS = {
     "device_access/slave_status": (lambda m, d, req: {"status": 0}, "read"),
     "device_access/slave_variables/config_info": (lambda m, d, req: m.slave_variables(d, req.get("varType")), "write"),
 }
+
+
+def _brief(value):
+    """A configuration write for the log without the whole file."""
+    req = (value or {}).get("request") if isinstance(value, dict) else None
+    if isinstance(req, dict):
+        return {"request": {k: f"({len(v)} bytes)" if isinstance(v, list) else v for k, v in req.items()}}
+    return value
 
 
 def idn_text(idn) -> str:

@@ -41,7 +41,8 @@ class SimTest(unittest.TestCase):
 
     def test_recorded_value_and_errors(self):
         a = self.sim.read(MASTER + "admin/fieldbus_status/master_state")
-        self.assertEqual((a.result, a.kind), ("OK", "fbs"))
+        # recorded (0.1.2) or the state machine's answer (bus from an ENI)
+        self.assertEqual((a.result, a.kind), ("OK", "json" if self.sim.master else "fbs"))
         self.assertEqual(a.type_address, "types/ethercat/master/master_state")
         self.assertEqual(self.sim.read(MASTER + "no/such").result, "INVALID_ADDRESS")
         # a node that needs arguments, read without them: the recorded error
@@ -138,7 +139,9 @@ class SimTest(unittest.TestCase):
         p = MASTER + "admin/fieldbus_status/master_state"
         self.assertEqual(self.sim.write(p, {"request": {"newState": "init"}}).result, "OK")
         a = self.sim.read(p)
-        self.assertEqual((a.kind, a.value), ("json", {"request": {"newState": "init"}}))
+        expected = {"response": {"currentState": "init", "requestedState": "init"}} if self.sim.master \
+            else {"request": {"newState": "init"}}           # with a bus: the master's state machine
+        self.assertEqual((a.kind, a.value), ("json", expected))
 
     def test_process_image(self):
         self.assertEqual(self.sim.read(RT + "input/data/Master/States.Current").value, 8)      # OP, as recorded
@@ -272,7 +275,8 @@ class WebTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory()
-        web.core = Core(cls.dir.name, FakeBus(), DATA, os.path.join(cls.dir.name, "logs"), log=lambda m: None)
+        web.core = Core(os.path.join(cls.dir.name, "activeConfiguration", app.NAME), FakeBus(), DATA,
+                        os.path.join(cls.dir.name, "logs"), log=lambda m: None)
         web.RequestHandler.www_dir = os.path.join(ROOT, "www")
         cls.server = TcpServer(("127.0.0.1", 0), web.RequestHandler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -359,7 +363,7 @@ class BusWebTest(WebTest):
         import base64
         s, b = self.call("GET", "/bus")
         self.assertEqual(s, 200)
-        self.assertEqual(b["bus"]["source"], "built-in bus (X3 .22, XCS2)")
+        self.assertTrue(b["bus"]["source"].startswith("built-in"), b["bus"]["source"])
         dev = b["modules"]["devices"][0]
         self.assertEqual((dev["module"], dev["status"]), ("soe-servo 1.0.0", "running"))
         self.assertEqual(dev["data"], {"par": "par.par"})
@@ -384,12 +388,17 @@ class BusWebTest(WebTest):
         with open(os.path.join(ROOT, "recordings", "x3-22-1210", "master-22-1210.xml"), "rb") as x:
             eni = base64.b64encode(x.read()).decode()
         s, d = self.call("PUT", "/bus", {"eni_b64": eni})
-        self.assertEqual((s, d["source"], len(d["devices"])), (200, "uploaded ENI", 3))
+        self.assertEqual((s, len(d["devices"])), (200, 3))
+        self.assertTrue(d["source"].startswith("active configuration"), d["source"])
+        self.assertTrue(os.path.exists(os.path.join(web.core.master_cfg_dir, "ethercat.xml")))
         s, b = self.call("GET", "/bus")
         self.assertEqual([x["status"] for x in b["modules"]["devices"]], ["running", "no module", "no module"])
         self.assertEqual(web.core.sim.areas["input"]["size"], 240)
-        s, d = self.call("DELETE", "/bus")
+        s, d = self.call("PUT", "/bus/source", {"source": "builtin"})
         self.assertEqual((s, len(d["devices"])), (200, 1))
+        s, d = self.call("PUT", "/bus/source", {"source": "configuration"})
+        self.assertEqual((s, len(d["devices"])), (200, 3))                 # the configured ENI was kept
+        s, d = self.call("PUT", "/bus/source", {"source": "builtin"})
         s, d = self.call("DELETE", "/modules/soe-servo")
         self.assertEqual(s, 200)
         s, d = self.call("DELETE", "/modules/soe-servo")
@@ -398,8 +407,58 @@ class BusWebTest(WebTest):
     def test_permissions_in_the_snap(self):
         os.environ["SNAP_NAME"] = app.NAME
         try:
-            s, d = self.call("DELETE", "/bus")
+            s, d = self.call("PUT", "/bus/source", {"source": "builtin"})
             self.assertEqual(s, 403)
             self.assertIn("ecat-sim.web.rw.modules", d["error"])
         finally:
             del os.environ["SNAP_NAME"]
+
+
+
+@unittest.skipUnless(__import__("app.wasmhost", fromlist=["x"]).available(), "wasmtime not available")
+class EniDownloadTest(unittest.TestCase):
+    """An ENI downloaded as I/O Engineering and io-config do it (app/configure.py write_config): master to Init,
+    write fieldbus_config, compare the checksums, master to Op - then the bus is the new one, saved where the
+    EtherCAT master keeps its configuration."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.data = os.path.join(self.dir.name, "activeConfiguration", app.NAME)
+        self.core = Core(self.data, FakeBus(), DATA, os.path.join(self.dir.name, "logs"), log=lambda m: None)
+
+    def tearDown(self):
+        self.core.stop()
+        self.dir.cleanup()
+
+    def test_download(self):
+        from app.master import checksum
+        sim = self.core.sim
+        state = MASTER + "admin/fieldbus_status/master_state"
+        with open(os.path.join(ROOT, "recordings", "x3-22-1210", "master-22-1210.xml"), "rb") as f:
+            eni = f.read()
+        ini = b"[EtherCAT.Master]\r\nCycleTimeUs=4000\r\n"
+        cfg = {"request": {"eni": list(eni), "ini": list(ini)}}
+        self.assertEqual(sim.write(MASTER + "admin/fieldbus_config", cfg).result, "FAILED")     # not in Init
+        self.assertEqual(sim.write(state, {"request": {"newState": "init"}}).result, "OK")
+        self.assertEqual(sim.read(state).value, {"response": {"currentState": "init", "requestedState": "init"}})
+        v = sim.areas["input"]["vars"]["Master/States.Current"]
+        self.assertEqual(shm.get(sim.images["input"], v), 1)
+        self.assertEqual(sim.write(MASTER + "admin/fieldbus_config", cfg).result, "OK")
+        sums = sim.read(MASTER + "admin/fieldbus_config/checksum").value["response"]["checksums"]
+        self.assertEqual(sums[0]["checksum"], checksum(eni))
+        self.assertEqual(sim.write(state, {"request": {"newState": "op"}}).result, "OK")
+        for _ in range(50):                                   # rebuilt in the background
+            if self.core.sim is not sim:
+                break
+            __import__("time").sleep(0.1)
+        self.assertEqual(len(self.core.sim.master.bus.devices), 3)
+        self.assertTrue(self.core.eni_source.startswith("active configuration"))
+        saved = os.path.join(self.dir.name, "activeConfiguration", "comm.ethercat.master", "config", "ethercatmaster")
+        with open(os.path.join(saved, "ethercat.xml"), "rb") as f:
+            self.assertEqual(f.read(), eni)
+        self.assertEqual(self.core.sim.read(state).value["response"]["currentState"], "op")
+
+    def test_address_mapping_with_an_empty_request(self):
+        a = self.core.sim.read(MASTER + "device_access/slave_address_mapping", {"request": {}})
+        self.assertEqual(a.result, "OK")
+        self.assertEqual(a.value["response"]["AddressMappingEntryList"][0]["address"]["address"], 1001)

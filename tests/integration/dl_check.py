@@ -129,7 +129,7 @@ def main():
     check(provider.start() == Result.OK, "provider started with a local broker")
     bus = DatalayerBus(system, "ipc://")
     tmp = tempfile.TemporaryDirectory()
-    core = Core(tmp.name, bus, DATA, os.path.join(tmp.name, "logs"), log=print)
+    core = Core(os.path.join(tmp.name, "activeConfiguration", app.NAME), bus, DATA, os.path.join(tmp.name, "logs"), log=print)
     registry = NodeRegistry(provider, app.NAME, log=print)
     register(registry, core)
     core.serve(system, provider)
@@ -245,6 +245,27 @@ def main():
         check("(module)" in last.get("answer", ""), f"SoE read answered by the module: {last.get('answer', '')[:60]}")
         check(st["cycles"] > 50 and not st["rt_error"], f"realtime cycles {st['cycles']}, error: {st['rt_error']!r}")
 
+        # an ENI download as I/O Engineering / io-config do it, through the Data Layer
+        from app.master import checksum
+        state = MASTER + "admin/fieldbus_status/master_state"
+        with open(os.path.join(os.path.dirname(DATA), "..", "..", "recordings", "x3-22-1210", "master-22-1210.xml"), "rb") as f:
+            eni = f.read()
+        bus.write(state, {"request": {"newState": "init"}})
+        check(bus.read(state).get("response", {}).get("currentState") == "init", "master_state -> init")
+        bus.write(MASTER + "admin/fieldbus_config", {"request": {"eni": list(eni), "ini": list(b"[EtherCAT.Master]\r\nCycleTimeUs=4000\r\n")}})
+        sums = bus.read(MASTER + "admin/fieldbus_config/checksum").get("response", {}).get("checksums", [])
+        check(sums and sums[0]["checksum"] == checksum(eni), "fieldbus_config written, checksum of the new ENI")
+        old = core.sim
+        bus.write(state, {"request": {"newState": "op"}})
+        for _ in range(60):
+            if core.sim is not old and core.dl is not None:
+                break
+            time.sleep(0.1)
+        time.sleep(1.0)
+        check(len(core.sim.master.bus.devices) == 3 and core.dl.status["areas"].get("input", "").startswith("240 bytes"),
+              f"bus rebuilt from the download: {len(core.sim.master.bus.devices)} devices, areas {core.dl.status['areas']}")
+        check(bus.read(state).get("response", {}).get("currentState") == "op", "master back in op")
+        st = core.dl.status
         rep = core.report()
         check(rep["accesses"] and "motion/state/opstate" in rep["motion_snapshot"] and os.path.exists(rep["saved_as"]),
               f"report made with {len(rep['accesses'])} accesses, snapshot {list(rep['motion_snapshot'])[:3]}")

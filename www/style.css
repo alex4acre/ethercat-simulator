@@ -8,6 +8,6 @@ td.wrap { white-space: pre-wrap; word-break: break-all; max-width: 40ch; }
 .bad { color: var(--err, #c00); font-weight: 600; }
 .toolbar .ops input { margin: 0 2px 0 0; vertical-align: middle; }
 .toolbar .ui-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 7.5em; }
-.ui-sec-btns .ui-btn { width: 10.5em; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.ui-sec-btns .ui-btn { width: 11.5em; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 td .ui-btn { min-width: 6.5em; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 h4 { margin: 12px 0 4px; }
