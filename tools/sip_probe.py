@@ -72,8 +72,29 @@ class Params:
                     self.recs[r["idn"]] = r
         log({"event": "params", "par": par, "count": len(self.recs)})
 
+    extra_file = None
+
+    def extra(self, idn: int):
+        """Answers from the --extra JSON file (re-read on every request): {"S-0-1300.0.9": "text" | [bytes]}."""
+        if not self.extra_file or not os.path.exists(self.extra_file):
+            return None
+        try:
+            table = json.load(open(self.extra_file))
+        except ValueError:
+            return None
+        for key, val in table.items():
+            if par_to_soe.idn_number(key) == idn:
+                if isinstance(val, str):
+                    t = val.encode()
+                    data, attr = struct.pack("<HH", len(t), len(t)) + t, 0x00440001   # text list, display text
+                else:
+                    data, attr = bytes(val), 0x00020001
+                return {"idn": idn, "attribute": attr, "value": list(data), "name": [], "unit": [], "min": [],
+                        "max": []}
+        return None
+
     def get(self, idn: int):
-        r = self.recs.get(idn)
+        r = self.extra(idn) or self.recs.get(idn)
         if r is None and (idn & 0xFFFF) in LIVE and not idn >> 16:
             r = {"idn": idn, "attribute": 0x00220002 | (4 << 24), "value": [0, 0, 0, 0], "name": [], "unit": [],
                  "min": [], "max": []}
@@ -191,10 +212,12 @@ def main():
     ap.add_argument("--port", type=int, default=35021)
     ap.add_argument("--bind", default="0.0.0.0")
     ap.add_argument("--log", default="sip-log.jsonl")
+    ap.add_argument("--extra", default="", help="JSON {IDN: text or byte list}, re-read on every request")
     ap.add_argument("--speed", type=float, default=10.0, help="position ramp, units/s")
     a = ap.parse_args()
     log_file = open(a.log, "a")
     params = Params(a.par, a.speed)
+    params.extra_file = a.extra
     threading.Thread(target=serve_udp, args=(a.port,), daemon=True).start()
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
