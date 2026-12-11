@@ -27,8 +27,8 @@ EXECUTED, IN_PROCESS, INTERRUPTED, ERROR = 0x3, 0x7, 0x5, 0xF
 
 
 def diag(code: str) -> int:
-    """'A0012' -> the diagnostic number as the drive sends it (0xC0090012 on the real XCS2)."""
-    return 0xC0090000 | int(code[1:], 16)
+    """'A0012' -> the diagnostic number as the drive sends it (0xC00A0012, as the real XCS2 codes it)."""
+    return 0xC00A0000 | int(code[1:], 16)
 
 
 class SoeDrive:
