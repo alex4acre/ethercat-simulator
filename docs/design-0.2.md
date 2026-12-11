@@ -27,7 +27,7 @@ real limits, later with simple physics, before hardware exists.
 
 **Out of scope for 0.2:**
 - the EtherCAT wire (frames, timing, real devices);
-- S/IP, i.e. DRIVE Connect and DRIVE Engineering talking to a simulated drive (added after 0.2.1,
+- S/IP, i.e. DRIVE Connect and DRIVE Engineering talking to a simulated drive (added in 0.3.0,
   see §4.3 and §12);
 - several masters (instances).
 
@@ -250,7 +250,7 @@ change its own device's inputs and its own answers.
 - An import call costs a trip into Python (about 30 µs). soe-servo calls `now_us` only while a command runs.
 - The compiled machine code is cached in the snap's common folder (`compiled/`), not in the configuration.
 
-**Network ports (after 0.2.1; optional, ABI still 1):** the core opens TCP ports for a module and passes raw bytes. It
+**Network ports (0.3.0; optional, ABI still 1):** the core opens TCP ports for a module and passes raw bytes. It
 doesn't know the protocol (user's decision: "the module, not the sim itself").
 - `module.json`: `"tcp": [35021]`, up to 4 ports, 1024..65535. With ports, the module must export all three:
   `net_open(conn) -> i32` (0 = accept), `net_data(conn, ptr, len) -> i64` (bytes to send back, pointer << 32 | length) and
@@ -455,8 +455,8 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.2.0 | core from the ENI (regression tests against the recordings), WebAssembly host, soe-servo in Rust (0.1.2 behaviour), page: bus + device + modules + bus file, storage, permissions |
 | 0.2.1 | ENI download like the master (state machine, fieldbus_config in init, checksum, restart at op); default bus = master's ethercat.xml in the active configuration |
 | 0.2.x | io-coupler (XB-EC-12 + XI), parameters saved as .par |
-| 0.3.0 | physics in soe-servo |
-| next build | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
+| later | physics in soe-servo |
+| 0.3.0 | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
 | later | cia402; module-to-module data |
 
 ## 12. Open points

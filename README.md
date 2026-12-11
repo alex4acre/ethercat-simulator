@@ -34,7 +34,7 @@ download to it as to the real master.
 them: an ENI uploaded with 0.2.0 (`ecat-sim/bus/eni.xml`), then the built-in bus (`app/data/default-eni.*`, the X3 .22
 XCS2). "Built-in bus" forces the built-in one; "Configured bus" goes back.
 
-**After 0.2.1 (not released yet): DRIVE Connect can see the simulated SoE drives.** soe-servo 1.1.0 speaks S/IP, the
+**0.3.0: DRIVE Connect can see the simulated SoE drives.** soe-servo 1.1.0 speaks S/IP, the
 protocol DRIVE Connect uses for real drives (TCP 35021). Each device gets its own address on the ctrlX's loopback
 (position 0 = `127.0.1.1`), so it isn't reachable from the network: S/IP has no login. Reads and writes work on the
 drive's parameters, and S-0-0051, S-0-0135 and the other values DRIVE Connect polls are live. The device's Details show the
