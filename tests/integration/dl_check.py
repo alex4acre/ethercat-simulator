@@ -18,6 +18,11 @@ import time
 import ctrlxdatalayer
 from ctrlxdatalayer.variant import Result, Variant
 
+# wasmtime for the device modules: the unzipped wheel the unit tests use (the snap bundles its own)
+_dev = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".dev", "wasmtime-x86_64")
+if os.path.isdir(_dev):
+    sys.path.insert(0, _dev)
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 import app  # noqa: E402
 from app.core import Core  # noqa: E402
@@ -212,7 +217,32 @@ def main():
         check(core.sim.image("output") == bytes(new), "the output change reaches the simulator's image")
         rt = [e for e in core.sim.log_since(0, 100000) if e["op"] == "rt-output"]
         check(bool(rt) and first["name"] in rt[-1]["args"], f"output change logged: {rt[-1]['args'] if rt else None}")
+        # the drive module answers through the areas as MOTION drives it: enable + position command
+        mods = core.sim.devices.state() if core.sim.devices else {}
+        dev0 = (mods.get("devices") or [{}])[0]
+        check(dev0.get("status") == "running", f"XCS2 simulated by module {dev0.get('module')!r}: {dev0.get('status')} "
+                                               f"{dev0.get('error', '')} ({mods.get('host')})")
+        name = "ctrlX_DRIVE_XCS2_F_H_SoE_/"
+        cw, cmd = a_out["vars"][name + "MDT.Servodrive_profile_Control_word"], a_out["vars"][name + "MDT.Cyclic_Position_control_Command_value"]
+        out = bytearray(core.sim.image("output"))
+        out[cw["bitoffset"] // 8:cw["bitoffset"] // 8 + 2] = (0xE000).to_bytes(2, "little")
+        out[cmd["bitoffset"] // 8:cmd["bitoffset"] // 8 + 4] = (123456).to_bytes(4, "little", signed=True)
+        r, _ = user_access(lib, user, a_out["revision"], a_out["size"], bytes(out))
+        time.sleep(0.2)
         lib.DLR_factoryCloseMemory(system.factory().get_handle(), user)
+        lib, user, r = open_user(system, RT + "input")
+        time.sleep(0.1)
+        r, data = user_access(lib, user, a_in["revision"], a_in["size"])
+        sw, act = a_in["vars"][name + "AT.Servodrive_profile_Status_word"], a_in["vars"][name + "AT.Position_Controller_Position_actual_value"]
+        swv = int.from_bytes(data[sw["bitoffset"] // 8:sw["bitoffset"] // 8 + 2], "little")
+        actv = int.from_bytes(data[act["bitoffset"] // 8:act["bitoffset"] // 8 + 4], "little", signed=True)
+        check(swv & 0xC008 == 0xC008 and actv == 123456,
+              f"module: status word {swv:#06x} (AF, following), actual position {actv} through the areas")
+        lib.DLR_factoryCloseMemory(system.factory().get_handle(), user)
+        r = bus.read_args(MASTER + "device_access/soe/parameter", {"request": {"addressType": "autoincrement", "address": 0,
+                     "driveNumber": 0, "elementFlags": "value", "idn": 0x8000 | 2251, "maxLength": 1024}})
+        last = [e for e in core.sim.log_since(0, 100000) if e["op"] == "read" and "soe" in e["path"]][-1]
+        check("(module)" in last.get("answer", ""), f"SoE read answered by the module: {last.get('answer', '')[:60]}")
         check(st["cycles"] > 50 and not st["rt_error"], f"realtime cycles {st['cycles']}, error: {st['rt_error']!r}")
 
         rep = core.report()

@@ -55,6 +55,33 @@ parts:
     stage:
       - -**/__pycache__
       - -**/*.pyc
+      - -**/_cycle.so                 # built for the target by the "cycle" part
+
+  # wasmtime for Python (device modules, app/wasmhost.py) from its wheel for the target architecture: it carries
+  # its own runtime library, so pip in the amd64 build container would install the wrong one; no dependencies
+  wasmtime:
+    plugin: nil
+    source: snap/local/wheels
+    override-build: |
+      case "$CRAFT_ARCH_BUILD_FOR" in arm64) W=aarch64 ;; amd64) W=x86_64 ;; *) echo "no wheel for $CRAFT_ARCH_BUILD_FOR"; exit 1 ;; esac
+      mkdir -p $CRAFT_PART_INSTALL/lib/python3.12/site-packages
+      python3 -m zipfile -e wasmtime-51.0.0-py3-none-*_$W.whl $CRAFT_PART_INSTALL/lib/python3.12/site-packages/
+      rm -rf $CRAFT_PART_INSTALL/lib/python3.12/site-packages/wasmtime/linux-*/__pycache__
+
+  # the native cycle loop over all device modules (native/cycle.c), compiled for the target architecture
+  cycle:
+    plugin: nil
+    source: native/
+    build-packages:
+      - to arm64:
+        - gcc-aarch64-linux-gnu
+        - libc6-dev-arm64-cross
+      - to amd64:
+        - gcc
+    override-build: |
+      if [ "$CRAFT_ARCH_BUILD_FOR" = "$CRAFT_ARCH_BUILD_ON" ]; then CC=gcc; else CC=${CRAFT_ARCH_TRIPLET_BUILD_FOR}-gcc; fi
+      mkdir -p $CRAFT_PART_INSTALL/lib/python3.12/site-packages/app
+      $CC -O2 -shared -fPIC -o $CRAFT_PART_INSTALL/lib/python3.12/site-packages/app/_cycle.so cycle.c
 
   # Bundle libcomm_datalayer from the SDK .deb (both arches are inside it; keep only the target one)
   datalayer:

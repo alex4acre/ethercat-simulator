@@ -70,7 +70,8 @@ def autoinc_pos(request: dict, slaves: dict):
 
 class Sim:
 
-    def __init__(self, recording, log_file: str = None, log_size=20000, clock=time.time, bus=None):
+    def __init__(self, recording, log_file: str = None, log_size=20000, clock=time.time, bus=None,
+                 data_dir: str = None, builtin_dir: str = None, app_log=print, cache_dir: str = None):
         self.rec = recording
         self.master = Master(bus) if bus is not None else None
         self.nodes = dict(recording.nodes)         # path -> node (recorded, or generated from the bus)
@@ -91,7 +92,11 @@ class Sim:
         self.areas = self._areas()        # "input"/"output" -> {"size", "type", "vars", "revision", "map_fbs"|"map_json"}
         self.images = {k: bytearray(a["size"]) for k, a in self.areas.items()}
         self._seed_images()
-        self.drives = self._drives()      # bus position -> SoeDrive
+        self.devices = None               # app/devices.py: the device modules (with a bus and wasmtime)
+        if self.master and (data_dir or builtin_dir):
+            from app.devices import DeviceSet
+            self.devices = DeviceSet(self.master, self.images, data_dir, builtin_dir, log=app_log, cache_dir=cache_dir)
+        self.drives = self._drives()      # bus position -> SoeDrive (0.1.2 behaviour, devices without a module)
 
     def _recorded_config(self, rpos) -> dict:
         return next((c.get("response") or {} for k, c in self.rec.calls.items()
@@ -103,7 +108,7 @@ class Sim:
         out = {}
         recorded = {p for p, _ in self.rec.soe}
         for pos, rpos in sorted(self.rec_pos.items()):
-            if rpos not in recorded:
+            if rpos not in recorded or (self.devices and self.devices.simulated(pos)):
                 continue
             name = self._recorded_config(rpos).get("slaveName", "")
             variables = {n: (k, v) for k, a in self.areas.items() for n, v in a["vars"].items()
@@ -142,6 +147,8 @@ class Sim:
     def cycle(self):
         """One bus cycle of the simulated devices (called by the realtime loop between its area copies)."""
         with self.lock:
+            if self.devices:
+                self.devices.cycle()
             for d in self.drives.values():
                 d.cycle(self.images, shm.get, shm.put)
 
@@ -181,6 +188,8 @@ class Sim:
             return [{"op": op, "path": p, "calls": c} for (op, p), c in self.counts.most_common()]
 
     def close(self):
+        if self.devices:
+            self.devices.close()
         if self.log_file:
             self.log_file.close()
             self.log_file = None
@@ -284,6 +293,10 @@ class Sim:
             d = self.master.bus.devices[pos]
             return Answer("OK", "json", {"response": BUS_CALLS[sub][0](self.master, d, req)}, t,
                           note=f"position {pos}: from the ENI")
+        if sub == "device_access/soe/parameter" and self.devices:
+            a = self._module_answer(pos, "SoE", "read", req, t)
+            if a is not None:
+                return a
         if self.master and pos not in self.rec_pos:
             return Answer("FAILED", note=f"position {pos}: {sub} not simulated for this device yet")
         rpos = self.rec_pos.get(pos, pos)
@@ -341,6 +354,28 @@ class Sim:
                           note=f"{where}: {bytes(data).hex(' ').upper()}")
         return None
 
+    def _module_answer(self, pos, protocol, op, req, t, value=None):
+        """A device module's answer as an Answer, or None when no module handles it."""
+        if pos is None:
+            return None
+        with self.lock:
+            r = self.devices.mailbox(pos, protocol, op, {k: v for k, v in req.items()
+                                                         if k not in ("addressType", "address")})
+        if r is None:
+            return None
+        what = f"{idn_text(req.get('idn'))} {req.get('elementFlags', '')}".strip() if protocol == "SoE" else protocol
+        if "error" in r:
+            return Answer("FAILED", note=f"{what}: {r['error']} (module)")
+        if op == "write":
+            data = bytes(req.get("data") or [])
+            if protocol == "SoE":
+                with self.lock:
+                    self.soe_written[(pos, req.get("idn"))] = data      # for the report
+            return Answer("OK", "json", value, t, note=f"{what} := {data.hex(' ').upper()} (module)")
+        data = (r.get("response") or {}).get("data")
+        shown = bytes(data).hex(" ").upper() if isinstance(data, list) else _short(r.get("response"), 120)
+        return Answer("OK", "json", {"response": r.get("response")}, t, note=f"{what}: {shown} (module)")
+
     def _call(self, sub, pos, req, method):
         """The recorded answer to a device call: same call, device, other request fields and method."""
         extra = {k: v for k, v in req.items() if k not in ("addressType", "address", "addressedRequest")}
@@ -369,6 +404,10 @@ class Sim:
         c = self._call(sub, rpos, req, "write")       # methods the master serves on write (slave_variables/config_info)
         if c is not None:
             return self._call_answer(c, pos, self.rec.ref(path, "readType") or t)
+        if sub == "device_access/soe/parameter" and self.devices:
+            a = self._module_answer(pos, "SoE", "write", req, t, value)
+            if a is not None:
+                return a
         if sub == "device_access/soe/parameter":
             idn = req.get("idn")
             if (rpos, idn) not in self.rec.soe:

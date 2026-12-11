@@ -197,6 +197,52 @@ class SimFromEniTest(SimTest):
         self.assertIn("meta_json", self.sim.nodes[RT + "input/data/Master/Task.CycleTime"])
 
 
+WASMTIME = os.path.join(ROOT, ".dev", "wasmtime-x86_64")      # unzipped wheel (the snap bundles its own)
+if os.path.isdir(WASMTIME) and WASMTIME not in __import__("sys").path:
+    __import__("sys").path.insert(0, WASMTIME)
+
+
+@unittest.skipUnless(__import__("app.wasmhost", fromlist=["x"]).available(), "wasmtime not available")
+class SimWithModulesTest(SimTest):
+    """The same checks with the XCS2 simulated by the soe-servo WebAssembly module (built-in .par)."""
+
+    def setUp(self):
+        self.cache = tempfile.TemporaryDirectory()
+        self.sim = Sim(REC, bus=default_bus(), builtin_dir=os.path.join(ROOT, "app", "data"), app_log=lambda m: None,
+                       cache_dir=self.cache.name)
+        run = self.sim.devices.runs[0]
+        self.assertEqual((run.status, run.error), ("running", ""))
+
+    def tearDown(self):
+        self.sim.close()
+        self.cache.cleanup()
+
+    def test_module_answers_soe(self):
+        a = self.sim.read(SOE, soe_req(76))
+        self.assertIn("(module)", a.note)
+        self.assertEqual(a.value["response"]["data"], [0x41, 0])
+        self.assertEqual(self.sim.drives, {})        # no 0.1.2 Python drive next to the module
+
+    def test_procedure_command_as_motion_runs_s_0_0099(self):
+        """In the module: real time, command_ms (100 ms by default)."""
+        import time as _t
+        state = lambda: self.sim.read(SOE, soe_req(99, "dataState")).value["response"]["data"]
+        self.assertEqual(state(), [0, 0])
+        self.assertEqual(self.sim.read(SOE, soe_req(76, "dataState")).value["response"]["data"], [0, 0])
+        self.sim.write(SOE, soe_req(99, data=[0, 0]))
+        self.sim.write(SOE, soe_req(99, data=[3, 0]))
+        self.assertEqual(state(), [7, 0])                          # in process
+        _t.sleep(0.15)
+        self.assertEqual(state(), [3, 0])                          # executed
+        self.sim.cycle()
+        sw = self.sim.areas["input"]["vars"]["ctrlX_DRIVE_XCS2_F_H_SoE_/AT.Servodrive_profile_Status_word"]
+        self.assertTrue(shm.get(self.sim.images["input"], sw) & 0x20)      # command change bit
+        self.sim.write(SOE, soe_req(99, data=[0, 0]))              # the master clears the command
+        self.assertEqual(state(), [0, 0])
+        self.sim.cycle()
+        self.assertFalse(shm.get(self.sim.images["input"], sw) & 0x20)
+
+
 class CoreTest(unittest.TestCase):
 
     def setUp(self):

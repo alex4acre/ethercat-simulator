@@ -54,7 +54,9 @@ class Core:
         self.log_path = os.path.join(log_dir, time.strftime("access-%Y%m%d-%H%M%S.jsonl"))
         self.data_dir = data_dir
         self.eni_source, bus_model = self.load_bus()
-        self.sim = Sim(Recording(recording_path), self.log_path, bus=bus_model)
+        self.sim = Sim(Recording(recording_path), self.log_path, bus=bus_model, data_dir=data_dir,
+                       builtin_dir=os.path.dirname(recording_path), app_log=log,
+                       cache_dir=os.path.join(os.path.dirname(os.path.abspath(log_dir)), "compiled"))
         self.dl = None                     # DlNodes on a ctrlX
         self._plug = self.plug()
 
@@ -156,6 +158,7 @@ class Core:
                            "nodes": len(rec.nodes), "slaves": len(rec.slaves), "soe": len(rec.soe),
                            "coe": len(rec.coe_entries)},
              "bus": self.bus_state(),
+             "modules": self.sim.devices.state() if self.sim.devices else None,
              "accesses": self.sim.count, "log_file": self.log_path, "cycle_ms": self.config["cycle_ms"],
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s

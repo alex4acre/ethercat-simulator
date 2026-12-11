@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: MIT
+
+"""The bus devices and their modules (docs/design-0.2.md §4.2, §6).
+
+For each ENI device: the module that fits it best (or the one assigned on the page), its settings and data files,
+one module instance - all made before the bus goes to OP. Then:
+  cycle()                          every bus cycle: all devices in one native call (app/wasmhost.py CycleLoop)
+  mailbox(pos, protocol, op, req)  an SoE/CoE call for a device -> {"response": ...} / {"error": ...} / None (no
+                                   module for this protocol: the caller answers it the old way)
+
+Storage (app data of the active configuration):
+  devices.json                         {"<device name>": {"module": "<name>", "settings": {...}}}  (optional)
+  devices/<device name>/<key>.<ext>    the device's data files (e.g. par.par for soe-servo's "par")
+Built-in: app/data/modules/*.ecsm, app/data/devices/<device name>/ (the .22 bus defaults).
+"""
+
+import base64
+import glob
+import json
+import os
+
+from app import wasmhost
+
+STATES = {"INIT": 1, "PREOP": 2, "SAFEOP": 4, "OP": 8}
+
+
+class DeviceRun:
+    """One device on the bus and what simulates it."""
+
+    def __init__(self, device):
+        self.device = device
+        self.pkg = None
+        self.inst = None
+        self.settings = {}
+        self.data_files = {}          # key -> path
+        self.status = "no module"     # "running" | "failed" | "no module" | "not started"
+        self.error = ""
+        self.log = []                 # the module's log lines (last 200)
+
+    def info(self) -> dict:
+        d = self.device
+        return {"position": d.position, "address": d.phys_addr, "name": d.name, "identity": d.identity,
+                "protocols": d.protocols, "module": f"{self.pkg.name} {self.pkg.version}" if self.pkg else "",
+                "status": self.status, "error": self.error, "settings": self.settings,
+                "data": {k: os.path.basename(p) for k, p in self.data_files.items()}, "log": self.log[-20:]}
+
+
+class DeviceSet:
+
+    def __init__(self, master, images: dict, data_dir: str = None, builtin_dir: str = None, log=print,
+                 cache_dir: str = None):
+        self.master, self.bus, self.images, self.log = master, master.bus, images, log
+        self.data_dir, self.builtin_dir = data_dir, builtin_dir
+        self.runs = [DeviceRun(d) for d in self.bus.devices]
+        self.packages = []
+        self.host = None
+        self.loop = None
+        self.error = ""
+        if not wasmhost.available():
+            self.error = "wasmtime is not available: devices run without modules"
+            return
+        # compiled machine code: not in the configuration (it is per machine and wasmtime version)
+        cache = cache_dir or os.path.join(os.environ.get("SNAP_COMMON") or os.path.expanduser("~/.cache"),
+                                          "ecat-sim-compiled")
+        try:
+            self.host = wasmhost.Host(cache)
+        except Exception as e:
+            self.error = f"WebAssembly host: {e}"
+            return
+        self.packages = self._packages()
+        self._assign()
+        self._start()
+
+    # --- modules ------------------------------------------------------------------------------------------
+
+    def _packages(self) -> list:
+        """Every module file, uploaded ones first (a newer upload replaces a built-in one of the same name)."""
+        found, seen = [], set()
+        for folder in (os.path.join(self.data_dir, "modules") if self.data_dir else None,
+                       os.path.join(self.builtin_dir, "modules") if self.builtin_dir else None):
+            if not folder:
+                continue
+            for path in sorted(glob.glob(os.path.join(folder, "*.ecsm"))):
+                try:
+                    pkg = wasmhost.Package(path)
+                except wasmhost.ModuleError as e:
+                    self.log(str(e))
+                    continue
+                if pkg.name not in seen:
+                    seen.add(pkg.name)
+                    found.append(pkg)
+        return found
+
+    def _device_config(self) -> dict:
+        if not self.data_dir:
+            return {}
+        try:
+            with open(os.path.join(self.data_dir, "devices.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _data_file(self, name: str, spec: dict):
+        """A device's data file for one module data entry: the uploaded one, else the built-in one."""
+        key, types = spec["key"], spec.get("types") or [""]
+        for base in (self.data_dir, self.builtin_dir):
+            if not base:
+                continue
+            for ext in types:
+                p = os.path.join(base, "devices", name, key + ext)
+                if os.path.exists(p):
+                    return p
+        return None
+
+    def _assign(self):
+        cfg = self._device_config()
+        for run in self.runs:
+            d = run.device
+            want = (cfg.get(d.name) or {}).get("module")
+            if want == "":
+                continue                                  # "no module" chosen on the page
+            pkg = None
+            if want:
+                pkg = next((p for p in self.packages if p.name == want), None)
+                if pkg is None:
+                    run.error = f"module {want!r} is not installed"
+                    continue
+            else:
+                scored = sorted(((p.match_score(d.identity, d.protocols), p) for p in self.packages),
+                                key=lambda x: -x[0])
+                if scored and scored[0][0] > 0:
+                    pkg = scored[0][1]
+            if pkg is None:
+                continue
+            run.pkg = pkg
+            run.settings = dict(pkg.settings_defaults(), **((cfg.get(d.name) or {}).get("settings") or {}))
+            for spec in pkg.manifest.get("data") or []:
+                p = self._data_file(d.name, spec)
+                if p:
+                    run.data_files[spec["key"]] = p
+            run.status = "not started"
+
+    # --- start (before OP) ----------------------------------------------------------------------------------
+
+    def _slice(self, d, direction):
+        pd = d.pd_out if direction == "out" else d.pd_in
+        if not pd or not pd[1]:
+            return 0, 0, 0
+        start_bit, bits = pd
+        return start_bit // 8, (start_bit % 8 + bits + 7) // 8, start_bit - start_bit % 8
+
+    def init_config(self, run) -> dict:
+        d = run.device
+        out_off, out_len, out_bit0 = self._slice(d, "out")
+        in_off, in_len, in_bit0 = self._slice(d, "in")
+
+        def rel(direction, bit0):
+            return [{"name": v.name, "bitoffset": v.bitoffs - bit0, "bitsize": v.bitsize, "type": v.type}
+                    for v in self.bus.device_vars(d, direction)]
+        data = {}
+        for key, path in run.data_files.items():
+            with open(path, "rb") as f:
+                data[key] = base64.b64encode(f.read()).decode()
+        return {"name": d.name, "position": d.position, "address": d.phys_addr, "identity": d.identity,
+                "protocols": d.protocols, "outputs": rel("out", out_bit0), "inputs": rel("in", in_bit0),
+                "settings": run.settings, "data": data, "cycle_us": self.bus.cycle_us}
+
+    def _start(self):
+        loop_devices = []
+        for run in self.runs:
+            if not run.pkg:
+                continue
+            missing = [s["key"] for s in run.pkg.manifest.get("data") or [] if s.get("required") and s["key"] not in run.data_files]
+            if missing:
+                run.status, run.error = "failed", f"data missing: {', '.join(missing)} (upload it for this device)"
+                continue
+            d = run.device
+
+            def module_log(level, text, run=run):
+                run.log.append(text)
+                del run.log[:-200]
+                self.log(f"{run.device.name}: {text}")
+            try:
+                run.inst = wasmhost.Instance(self.host, run.pkg, module_log)
+                out_off, out_len, _ = self._slice(d, "out")
+                in_off, in_len, _ = self._slice(d, "in")
+                current = bytes(self.images.get("input", b""))[in_off:in_off + in_len]
+                run.inst.init(self.init_config(run), out_len, in_len, current)
+                for a, b in ((1, 2), (2, 4), (4, 8)):
+                    run.inst.transition(a, b)
+                run.status, run.error = "running", ""
+                loop_devices.append((run.inst, out_off, in_off))
+            except wasmhost.ModuleError as e:
+                run.status, run.error, run.inst = "failed", str(e), None
+        if loop_devices:
+            self.loop = wasmhost.CycleLoop(self.host, loop_devices, self.images["output"], self.images["input"],
+                                           self.bus.cycle_us)
+
+    # --- running --------------------------------------------------------------------------------------------
+
+    def run_at(self, pos: int):
+        return self.runs[pos] if 0 <= pos < len(self.runs) else None
+
+    def simulated(self, pos: int) -> bool:
+        r = self.run_at(pos)
+        return bool(r and r.pkg)
+
+    def cycle(self):
+        if not self.loop:
+            return
+        for inst, reason in self.loop.cycle():
+            run = next(r for r in self.runs if r.inst is inst)
+            run.status, run.error = "failed", reason
+            self.log(f"{run.device.name}: stopped: {reason}")
+
+    def mailbox(self, pos: int, protocol: str, op: str, request: dict):
+        """The module's answer, or None when no running module handles this protocol for the device."""
+        r = self.run_at(pos)
+        if not r or not r.pkg or protocol not in (r.pkg.manifest.get("mailbox") or []):
+            return None
+        if r.status != "running":
+            return {"error": f"Ecat: device not running ({r.error or r.status})"}
+        try:
+            return r.inst.mailbox({"protocol": protocol, "op": op, "request": request})
+        except wasmhost.ModuleError as e:
+            return {"error": f"Ecat: module error ({e})"}
+
+    def state(self) -> dict:
+        out = {"host": self.error or (f"wasmtime {self.host.version}, loop {self.loop.mode}" if self.host and self.loop
+                                       else f"wasmtime {self.host.version}" if self.host else ""),
+               "modules": [{"name": p.name, "version": p.version, "title": p.manifest.get("title", ""),
+                            "file": os.path.basename(p.path)} for p in self.packages],
+               "devices": [r.info() for r in self.runs]}
+        return out
+
+    def device_state(self, pos: int):
+        r = self.run_at(pos)
+        if not r or not r.inst or r.status != "running":
+            return None
+        try:
+            return r.inst.state()
+        except wasmhost.ModuleError as e:
+            return {"error": str(e)}
+
+    def close(self):
+        if self.loop:
+            self.loop.close()
+            self.loop = None
