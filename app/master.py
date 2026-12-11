@@ -44,6 +44,15 @@ def idn_text(idn: int) -> str:
     return f"{'P' if idn & 0x8000 else 'S'}-{(idn >> 12) & 7}-{idn & 0xFFF:04d}"
 
 
+def checksum(data: bytes) -> list:
+    """The master's eniCrc32 / iniCrc32: CRC-32 without the final XOR, little-endian bytes."""
+    return list(((zlib.crc32(data) ^ 0xFFFFFFFF) & 0xFFFFFFFF).to_bytes(4, "little"))
+
+
+SYNC_MODES = {"DCM_AUTO": "dcmAuto", "DCM_BUS_SHIFT": "dcmBusShift", "DCM_MASTER_SHIFT": "dcmMasterShift",
+              "DCM_LINK_LAYER_REF_CLOCK": "dcmLinkLayerRefClock", "DCM_OFF": "dcmOff"}
+
+
 def _empty_ranges():
     return [{"offset": NONE32, "size": 0} for _ in range(4)]
 
@@ -162,3 +171,72 @@ class Master:
         return {"num_configured_slaves": len(ds), "num_connected_slaves": len(ds),
                 "num_configured_mailbox_slaves": sum(1 for d in ds if d.protocols),
                 "num_connected_dc_slaves": sum(1 for d in ds if d.dc)}
+
+    def _handle(self, d, port: int) -> int:
+        """The handle of what is connected at a port: the previous device (port 0, 0x10000 = the master), or the
+        device whose previous address/port is this device."""
+        if port == 0:
+            prev = self.bus.device_by_addr(d.prev_addr) if d.prev_addr else None
+            return prev.position if prev else 0x10000
+        nxt = next((x for x in self.bus.devices if x.prev_addr == d.phys_addr and x.prev_port == port), None)
+        return nxt.position if nxt else NONE32
+
+    def _delays(self, d):
+        """(slaveDelay, propagationDelay) in ns, like the .22 bus: about 600 ns per hop each way."""
+        behind = len(self.bus.devices) - 1 - d.position
+        return 1180 * behind, 610 * d.position
+
+    def slave_online_info(self, d, al_state: int = 8) -> dict:
+        """What the master reads from the device. Physical values (ESC type, link and delay values) are those
+        of a ctrlX device; the identity is the configured one."""
+        ports = [self._handle(d, p) for p in range(4)]
+        linked = sum(1 for h in ports if h != NONE32)
+        return {
+            "autoIncAddr": d.auto_inc, "ethercatAddr": d.phys_addr, "stationAlias": 0, "identifyValue": 0,
+            "slaveHandle": d.position, "portSlaveHandles": ports, "slaveIdentity": dict(d.identity),
+            "escType": 4, "escRevision": 3, "escBuild": 266, "escFeatures": 396,
+            "portDescriptor": self.port_descriptor(d.physics), "reserved01": 0, "alStatus": al_state,
+            "alStatusCode": 0, "mbxProtocols": d.mbx_bits, "dlStatus": 23091 if linked > 1 else 22035,
+            "portState": 12339 if linked > 1 else 4625, "previousPort": d.prev_port, "systemTimeDifference": 0,
+            "slaveDelay": self._delays(d)[0], "propagationDelay": self._delays(d)[1], "reserved02": [0, 0, 0, 0], "dcSupport": True,
+            "dc64Support": True, "isRefClock": False, "lineCrossed": False, "lineCrossedFlags": 0,
+            "cyclicWkcErrorCnt": 0, "slaveAbsentCnt": 0, "unexpectedAbsentCnt": 0, "isDeviceEmulation": False}
+
+    def dc_config(self, d) -> dict:
+        return {"dcSupport": d.dc, "dcReferenceClock": d.dc_ref, "CycleTime0": d.dc_cycle0,
+                "CycleTime1": d.dc_cycle1, "ShiftTime": d.dc_shift}
+
+    def dc_online(self, d) -> dict:
+        slave_delay, prop = self._delays(d)
+        return {"dcSupport": True, "dc64Support": True, "dcReferenceClock": False, "CycleTime0": d.dc_cycle0,
+                "CycleTime1": d.dc_cycle1, "ShiftTime": d.dc_shift, "systemTimeDifference": 0,
+                "slaveDelay": slave_delay, "propagationDelay": prop}
+
+    def checksums(self) -> list:
+        return [{"id": "eniCrc32", "checksum": checksum(self.bus.eni_bytes)},
+                {"id": "iniCrc32", "checksum": checksum(self.bus.ini_bytes)}]
+
+    def dc_master_config(self) -> dict:
+        ini = self.bus.ini
+
+        def n(key, default=0):
+            try:
+                return int(ini.get(key, default))
+            except ValueError:
+                return default
+        shift = n("DC.SyncShiftTimeNs")
+        return {"syncMode": SYNC_MODES.get(ini.get("SyncMode", "DCM_AUTO"), "dcmAuto"), "cycleTime": self.bus.cycle_us,
+                "syncShiftTime": shift, "syncWindowMonitoring": False, "deviationLimit": 0,
+                "continuousDelayCompensation": ini.get("DC.ContinuousDelayCompensation", "").upper() == "TRUE",
+                "sendOffset": n("DC.SendOffsetNs"), "syncOffset": n("DC.SyncOffsetNs"),
+                "outputShiftTime": shift, "inputShiftTime": n("DC.InputShiftTimeNs")}
+
+    def master_nodes(self) -> dict:
+        """Bus-dependent master nodes (path below the instance -> JSON value)."""
+        c = self.counts()
+        out = {f"admin/fieldbus_status/{k}": {"response": {"numSlaves": v}} for k, v in c.items()}
+        out["admin/fieldbus_config/checksum"] = {"response": {"checksums": self.checksums()}}
+        out["admin/fieldbus_config"] = {"response": {"ini": list(self.bus.ini_bytes), "eni": list(self.bus.eni_bytes)}}
+        out["admin/distributed_clocks/config_info"] = {"response": self.dc_master_config()}
+        out["device_access/slave_address_mapping"] = {"response": self.address_mapping()}
+        return out

@@ -124,6 +124,21 @@ class Variable:
         return DATA_TYPES.get(self.data_type, ("types/plc/byte", 0))[0]
 
 
+def parse_ini(data: bytes) -> dict:
+    """The keys of the master's ini file: [EtherCAT.Master] as they are, other sections as "<Sub>.<key>"
+    ("DC.SyncShiftTimeNs")."""
+    out, section = {}, ""
+    for line in (data or b"").decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.strip("[]")
+        elif "=" in line and section.startswith("EtherCAT.Master"):
+            k, v = line.split("=", 1)
+            sub = section[len("EtherCAT.Master."):]
+            out[(sub + "." if sub else "") + k.strip()] = v.strip()
+    return out
+
+
 class Bus:
     def __init__(self, root, eni_bytes: bytes, ini_bytes: bytes = b""):
         self.eni_bytes, self.ini_bytes = eni_bytes, ini_bytes
@@ -135,9 +150,9 @@ class Bus:
         self.outputs = [Variable(v) for v in pi.findall("Outputs/Variable")] if pi is not None else []
         self.in_bytes = num(_text(pi, "Inputs/ByteSize")) if pi is not None else 0
         self.out_bytes = num(_text(pi, "Outputs/ByteSize")) if pi is not None else 0
-        m = re.search(rb"CycleTimeUs\s*=\s*(\d+)", ini_bytes or b"")
+        self.ini = parse_ini(ini_bytes)
         cyc = _text(cfg, "Cyclic/CycleTime")
-        self.cycle_us = int(m.group(1)) if m else (num(cyc) if cyc else 4000)
+        self.cycle_us = num(self.ini.get("CycleTimeUs")) if self.ini.get("CycleTimeUs") else (num(cyc) if cyc else 4000)
 
     @classmethod
     def parse(cls, eni_bytes: bytes, ini_bytes: bytes = b"") -> "Bus":

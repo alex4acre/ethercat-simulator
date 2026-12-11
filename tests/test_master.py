@@ -85,6 +85,32 @@ class MasterFromEni(unittest.TestCase):
     def test_bus_b_xcs2_only(self):
         self.check_bus("B", 1)
 
+    def test_master_nodes(self):
+        for bus in "AB":
+            master, nodes, _ = load(bus)
+            for sub, value in master.master_nodes().items():
+                rec = next(v for p, v in nodes.items() if p.endswith("ethercatmaster/" + sub))
+                self.assertEqual(diff(value, rec, sub), [])
+
+    def test_online_info(self):
+        """Bus A as the master read it; physical values (ESC, link state, delays) and the device's own revision
+        may differ."""
+        master, _, _ = load("A")
+        physical = ("escType", "escRevision", "escBuild", "escFeatures", "dlStatus", "portState", "slaveDelay",
+                    "propagationDelay", "revisionNumber")
+        with open(os.path.join(REC, "x3-22-1210/online-info.txt")) as f:
+            for line in f:
+                d = json.loads(line)
+                if d.get("code") != 200:
+                    continue
+                rec = json.loads(d["body"])["value"]["response"]
+                gen = master.slave_online_info(master.bus.devices[d["position"]])
+                self.assertEqual([x for x in diff(gen, rec) if x.split(":")[0].split(".")[-1] not in physical], [])
+
+    def test_checksum(self):
+        master, nodes, _ = load("B")
+        self.assertEqual(master.checksums()[0]["checksum"], [130, 122, 95, 132])
+
     def test_port_descriptor(self):
         self.assertEqual(Master.port_descriptor("YY"), 15)
         self.assertEqual(Master.port_descriptor("YYY"), 63)
