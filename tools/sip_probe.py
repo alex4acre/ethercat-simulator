@@ -6,7 +6,7 @@ to a drive and whether it reads a parameter from us. Logs every TCP/UDP message 
 file. Answers:
   Connect (63), Ping (65), ReadOnlyData (71), ReadEverything (69), ReadDescription (73), ReadDataState (87);
   position S-0-0051 and S-0-0386 LIVE (ramps at --speed units/s from the .par value);
-  every other parameter read-only from the .par (--par); unknown IDN -> Exception 4 / 0x1001; other message types
+  every other parameter from the .par (--par), WriteData (83) changes it in memory only; unknown IDN -> Exception 4 / 0x1001; other message types
   -> Exception 3 (unknown message type).
 Wire format from github.com/philippseith/gosip (sip package): little-endian, header = TransactionID u32 +
 MessageType u32, no length prefix. Not verified against the Sercos spec.
@@ -34,7 +34,7 @@ NAMES = {61: "SupportedUDPServices", 63: "Connect", 65: "Ping", 67: "Exception",
          81: "WriteMinMax", 83: "WriteData", 85: "WriteDataBits", 87: "ReadDataState", 89: "Nameplate",
          91: "Browse", 93: "Identify", 95: "SetIP", 97: "Reset", 101: "Watchdog", 103: "Interfaces",
          105: "Slaves", 107: "BrowseOnSlaveInterface", 109: "ReadSegment", 113: "RemoteService"}
-REQ_BODY = {63: 12, 65: 0, 69: 8, 71: 8, 73: 8, 87: 8}       # fixed request body sizes we understand
+REQ_BODY = {63: 12, 65: 0, 69: 8, 71: 8, 73: 8, 83: 12, 87: 8}       # fixed request body sizes we understand
 SUPPORTED = sorted(REQ_BODY)
 LIVE = {51, 386}                                              # S-0-0051, S-0-0386: position feedback
 
@@ -132,12 +132,16 @@ def answer(params: Params, tid: int, mtype: int, body: bytes):
         return resp, f"version {ver} busy {busy} ms lease {lease} ms"
     if mtype == 65:
         return struct.pack("<II", tid, 66), ""
-    slave_index, slave_ext, idn = struct.unpack("<HHI", body)
+    slave_index, slave_ext, idn = struct.unpack("<HHI", body[:8])
     what = f"slave {slave_index}.{slave_ext} {idn_text(idn)}"
     r = params.get(idn)
     if r is None:
         return exception(tid, 4, 0x1001), what + " -> not found"
     attr = r["attribute"]
+    if mtype == 83:                                           # WriteData: kept in memory until the probe stops
+        r["value"] = list(body[12:])
+        params.recs[idn] = r
+        return struct.pack("<II", tid, 84), f"{what} <- {body[12:].hex()}"
     if mtype == 87:
         return struct.pack("<IIH", tid, 88, 0), what
     data = params.value(r)
@@ -184,6 +188,8 @@ def serve_tcp(conn, addr, params: Params):
                 conn.sendall(exception(tid, 3))
                 continue
             body = recv_exact(conn, REQ_BODY[mtype])
+            if mtype == 83:                                   # + DataLength bytes of data
+                body += recv_exact(conn, min(struct.unpack("<I", body[8:12])[0], 0xFFFF))
             resp, decoded = answer(params, tid, mtype, body)
             log({"event": "tcp", "peer": peer, "tid": tid, "type": name, "req": decoded,
                  "hex": (head + body).hex(), "resp": resp[:64].hex()})
