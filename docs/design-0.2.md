@@ -386,7 +386,26 @@ wasmtime 51.0.0):
 
 **Round 2** (wasm-spike 0.2.0) measures the native loop next to the Python loop, the precompiled loading, and a
 runaway device among healthy ones. On the VM the native loop took 4–10 µs per device against 30–45 µs, and
-precompiled loading took 0.2 ms against 12 ms compiling. **X3 numbers: pending.**
+precompiled loading took 0.2 ms against 12 ms compiling.
+
+**X3 results, round 2** (2026-12-11 12:59):
+
+| Devices | Python loop µs/device | Python mean / p99 ms | Native loop µs/device | Native mean / p99 / max ms |
+| --- | --- | --- | --- | --- |
+| 1 | 164 | 0.16 / 0.46 | 31 | 0.03 / 0.09 / 0.44 |
+| 10 | 131 | 1.31 / 2.31 | 7.3 | 0.07 / 0.19 / 0.91 |
+| 30 | 128 | 3.84 / 5.25 (158 late) | 5.4 | 0.16 / 0.32 / 0.98 |
+| 60 | 127 | 7.62 / 9.32 (all late) | 5.5 | 0.33 / 0.83 / 3.56 |
+
+- **The native loop is about 24× faster.** 60 devices need 0.33 ms of the 4 ms cycle, with one late cycle in
+  1250. **Decision: the native loop.**
+- Loading precompiled machine code took 1.3 ms against 1245 ms for compiling (§3.6 confirmed).
+- A runaway among 5 devices: only it failed, the others kept answering, and the step budget stopped it after
+  0.75 ms when called alone.
+- **Open:** the cycle in which the runaway was stopped took 27 ms. That is probably wasmtime collecting the trap's
+  backtrace, plus the first cycle of 5 fresh instances. A failing module may therefore cost one long cycle. For 0.2:
+  switch off backtraces (`Config.wasm_backtrace`), warm each instance with one `cycle` call before OP, and measure
+  again.
 
 The spike answers four questions on the X3:
 1. Does `wasmtime` (Python package, arm64 wheel) run inside the snap under ctrlX confinement, and how big is it?
