@@ -11,8 +11,11 @@ app/data/master.jsonl (made by tools/make_recording.py from a read-only recordin
   {"kind": "coe-odlist", "pos", "list", "response"}     CoE object list ("all" / "startupParam")
   {"kind": "coe-object", "pos", "index", "response"}    CoE object description
   {"kind": "coe-entry", "pos", "index", "sub", "desc", "value"}  entry description response, value bytes
-  {"kind": "call", "call", "pos", "response" | "error"}  a device call with an address (e.g. device_access/slave_status)
-                                                        and the master's answer or its error text
+  {"kind": "call", "call", "pos", "extra", "method",     a device call with an address (e.g. device_access/slave_status),
+   "response" | "error"}                                its other request fields, "read" or "write" (method calls the
+                                                        master serves on write), and the answer or the error text
+  {"kind": "soe-element", "pos", "idn", "element",      other SoE elements (name, unit, minValue, maxValue, dataState):
+   "data" | "error"}                                    bytes or the master's error text
 """
 
 import base64
@@ -29,7 +32,8 @@ class Recording:
         self.coe_lists = {}       # (pos, listType) -> response
         self.coe_objects = {}     # (pos, index) -> response
         self.coe_entries = {}     # (pos, index, sub) -> {"desc": response|None, "value": bytes|None}
-        self.calls = {}           # (call, pos) -> {"response": ...} or {"error": text}
+        self.calls = {}           # (call, pos, extra JSON, method) -> {"response": ...} or {"error": text}
+        self.soe_elements = {}    # (pos, idn, element) -> {"data": bytes} or {"error": text}
         with open(path, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
@@ -54,7 +58,9 @@ class Recording:
         elif k == "coe-object":
             self.coe_objects[(r["pos"], r["index"])] = r["response"]
         elif k == "call":
-            self.calls[(r["call"], r["pos"])] = r
+            self.calls[(r["call"], r["pos"], json.dumps(r.get("extra") or {}, sort_keys=True), r.get("method", "read"))] = r
+        elif k == "soe-element":
+            self.soe_elements[(r["pos"], r["idn"], r["element"])] = r
         elif k == "coe-entry":
             self.coe_entries[(r["pos"], r["index"], r["sub"])] = {
                 "desc": r.get("desc"), "value": None if r.get("value") is None else bytes(r["value"])}

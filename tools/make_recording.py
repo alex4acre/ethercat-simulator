@@ -7,6 +7,7 @@
   dl.jsonl           Data Layer client recording (types as bfbs, metadata flatbuffers, values): tools/dl_record.py
   rest.txt           REST recording (metadata JSON with references and operations, values as JSON): ecat_record.py
   online-info.txt    slave_online_info per bus position (REST, JSON lines)
+  par*.txt           SoE parameters from a drive's .par file: tools/par_to_soe.py (the base; drives*.txt win)
   drives*.txt        SoE parameters and CoE objects per bus position: tools/drive_dump.py (later files win)
   args*.txt          answers to device calls with an address: tools/args_record.py (may be in a later folder)
 The first folder holds the master recording; drives*.txt and args*.txt are read from all folders.
@@ -74,7 +75,22 @@ for line in open(os.path.join(src, "online-info.txt"), encoding="utf-8"):
                     "online_info": json.loads(d["body"])["value"]["response"]})
 
 # drives: SoE + CoE
-soe, entries = {}, {}
+soe, entries, elements = {}, {}, {}
+NO_ELEMENT = {"unit": "Ecat SoE: No unit", "minValue": "Ecat SoE: No minimum input value",
+              "maxValue": "Ecat SoE: No maximum input value"}
+for f in [x for d in folders for x in sorted(glob.glob(os.path.join(d, "par*.txt")))]:
+    for line in open(f, encoding="utf-8"):
+        d = json.loads(line)
+        key = (d["pos"], d["idn"])
+        soe[key] = {"attribute": d["attribute"], "value": d.get("value")}
+        for el, v in (("name", d["name"]), ("unit", d["unit"]), ("minValue", d["min"]), ("maxValue", d["max"]),
+                      ("dataState", [0, 0])):
+            e = {"kind": "soe-element", "pos": d["pos"], "idn": d["idn"], "element": el}
+            if v is None:
+                e["error"] = NO_ELEMENT[el]
+            else:
+                e["data"] = v
+            elements[key + (el,)] = e
 for f in [x for d in folders for x in sorted(glob.glob(os.path.join(d, "drives*.txt")))]:
     for line in open(f, encoding="utf-8"):
         d = json.loads(line)
@@ -108,16 +124,30 @@ for f in [x for d in folders for x in sorted(glob.glob(os.path.join(d, "args*.tx
         req = d["request"]
         if not req or d["code"] not in (200, 500):
             continue
-        pos = (-req["address"]) & 0xFFFF if req["addressType"] == "autoincrement" else by_addr.get(req["address"])
+        addr = req.get("addressedRequest", req)
+        pos = (-addr["address"]) & 0xFFFF if addr["addressType"] == "autoincrement" else by_addr.get(addr["address"])
         if pos is None:
             continue
-        b = json.loads(d["body"])
+        extra = {k: v for k, v in req.items() if k not in ("addressType", "address", "addressedRequest")}
+        b = d["body"] if isinstance(d["body"], dict) else json.loads(d["body"])
+        key = (d["call"], pos, json.dumps(extra, sort_keys=True), d.get("method", "read"))
+        rec = {"kind": "call", "call": d["call"], "pos": pos, "extra": extra, "method": d.get("method", "read")}
         if d["code"] == 200:
-            calls[(d["call"], pos)] = {"kind": "call", "call": d["call"], "pos": pos, "response": b["value"].get("response"),
-                                       "type": b.get("schema", "")}
+            calls[key] = {**rec, "response": b["value"].get("response"), "type": b.get("schema", "")}
         else:
-            calls.setdefault((d["call"], pos), {"kind": "call", "call": d["call"], "pos": pos,
-                                                "error": b.get("detail", "") or b.get("title", "")})
+            calls.setdefault(key, {**rec, "error": b.get("detail", "") or b.get("title", "")})
+# SoE elements other than value/attribute (name, unit, minValue, maxValue, dataState): data or the master's error
+for f in [x for d in folders for x in sorted(glob.glob(os.path.join(d, "elements*.txt")))]:
+    for line in open(f, encoding="utf-8"):
+        d = json.loads(line)
+        b = d["body"] if isinstance(d["body"], dict) else json.loads(d["body"])
+        e = {"kind": "soe-element", "pos": d["pos"], "idn": d["idn"], "element": d["element"]}
+        if d["code"] == 200:
+            e["data"] = b["value"]["response"]["data"]
+        else:
+            e["error"] = b.get("detail", "") or b.get("title", "")
+        elements[(d["pos"], d["idn"], d["element"])] = e
+out.extend(elements[k] for k in sorted(elements) if k[2] not in ("value", "attribute"))
 out.extend(calls[k] for k in sorted(calls))
 
 os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)

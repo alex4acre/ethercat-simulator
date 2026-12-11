@@ -18,6 +18,7 @@ import threading
 import time
 
 from app import shm
+from app.soe_drive import SoeDrive
 
 MASTER = "fieldbuses/ethercat/master/instances/ethercatmaster/"
 RT = MASTER + "realtime_data/"
@@ -77,6 +78,26 @@ class Sim:
         self.areas = self._areas()        # "input"/"output" -> {"size", "type", "vars", "revision", "map_fbs"}
         self.images = {k: bytearray(a["size"]) for k, a in self.areas.items()}
         self._seed_images()
+        self.drives = self._drives()      # bus position -> SoeDrive
+
+    def _drives(self) -> dict:
+        """A simulated SoE drive for every recorded device with SoE parameters; its process data found by the
+        device name (slave_config_info) as the prefix of the variable names."""
+        out = {}
+        for pos in sorted({p for p, _ in self.rec.soe}):
+            info = next((c.get("response") or {} for k, c in self.rec.calls.items()
+                         if k[0] == "device_access/slave_config_info" and k[1] == pos and "response" in c), {})
+            name = info.get("slaveName", "")
+            variables = {n: (k, v) for k, a in self.areas.items() for n, v in a["vars"].items()
+                         if name and n.startswith(name + "/")}
+            out[pos] = SoeDrive(pos, name, self.rec.soe, variables)
+        return out
+
+    def cycle(self):
+        """One bus cycle of the simulated devices (called by the realtime loop between its area copies)."""
+        with self.lock:
+            for d in self.drives.values():
+                d.cycle(self.images, shm.get, shm.put)
 
     # --- access log ------------------------------------------------------------------------------------
 
@@ -205,31 +226,38 @@ class Sim:
         req = (args or {}).get("request") if isinstance(args, dict) else None
         if not isinstance(req, dict):
             return None
-        pos = autoinc_pos(req, self.rec.slaves)
+        pos = autoinc_pos(req.get("addressedRequest", req), self.rec.slaves)
         if (sub in ("device_access/slave_online_info", "device_access/soe/parameter") or sub.startswith("device_access/coe/")
-                or any(c == sub for c, _ in self.rec.calls)):
+                or any(k[0] == sub for k in self.rec.calls)):
             if pos is None or pos not in self.rec.slaves:
                 return Answer("FAILED", note="no device at this address (Ecat: Device not found)")
         t = self.rec.ref(path, "readType")
-        if (sub, pos) in self.rec.calls and sub != "device_access/slave_online_info":
-            c = self.rec.calls[(sub, pos)]
-            if "error" in c:
-                return Answer("FAILED", note=f"position {pos}: {c['error']} (as the real master answered)")
-            return Answer("OK", "json", {"response": c["response"]}, t or c.get("type", ""),
-                          note=f"position {pos}: {_short(c['response'], 200)}")
+        c = self._call(sub, pos, req, "read")
+        if c is not None and sub != "device_access/slave_online_info":
+            return self._call_answer(c, pos, t)
         if sub == "device_access/slave_online_info":
             return Answer("OK", "json", {"response": self.rec.slaves[pos]}, t, note=f"online info of position {pos}")
         if sub == "device_access/soe/parameter":
             idn, flags = req.get("idn"), req.get("elementFlags")
             p = self.rec.soe.get((pos, idn))
             if p is None:
-                return Answer("FAILED", note=f"{idn_text(idn)}: not recorded (Ecat SoE: IDN not existing)")
+                return Answer("FAILED", note=f"{idn_text(idn)}: Ecat SoE: Does not exist (not in the recording)")
+            drive = self.drives.get(pos)
             if flags == "value":
                 data = self.soe_written.get((pos, idn), p["value"])
             elif flags == "attribute":
                 data = p["attribute"]
+            elif flags == "dataState" and drive and drive.is_command(idn):
+                with self.lock:
+                    state = drive.data_state(idn)
+                data = [state, 0]
             else:
-                return Answer("FAILED", note=f"{idn_text(idn)}: element {flags} not recorded")
+                e = self.rec.soe_elements.get((pos, idn, flags))
+                if e is None:
+                    return Answer("FAILED", note=f"{idn_text(idn)}: element {flags} not recorded")
+                if "error" in e:
+                    return Answer("FAILED", note=f"{idn_text(idn)} {flags}: {e['error']} (as the real master answered)")
+                data = e["data"]
             if data is None:
                 return Answer("FAILED", note=f"{idn_text(idn)} {flags}: not readable on the real drive either")
             return Answer("OK", "json", {"response": {"elementFlags": flags, "data": list(data)}}, t,
@@ -258,20 +286,38 @@ class Sim:
                           note=f"{where}: {bytes(data).hex(' ').upper()}")
         return None
 
+    def _call(self, sub, pos, req, method):
+        """The recorded answer to a device call: same call, device, other request fields and method."""
+        extra = {k: v for k, v in req.items() if k not in ("addressType", "address", "addressedRequest")}
+        return self.rec.calls.get((sub, pos, json.dumps(extra, sort_keys=True), method))
+
+    def _call_answer(self, c, pos, t):
+        if "error" in c:
+            return Answer("FAILED", note=f"position {pos}: {c['error']} (as the real master answered)")
+        return Answer("OK", "json", {"response": c["response"]}, t or c.get("type", ""),
+                      note=f"position {pos}: {_short(c['response'], 200)}")
+
     def _computed_write(self, path, value):
         sub = path[len(MASTER):] if path.startswith(MASTER) else ""
         req = (value or {}).get("request") if isinstance(value, dict) else None
         if not isinstance(req, dict):
             return None
-        pos = autoinc_pos(req, self.rec.slaves)
+        pos = autoinc_pos(req.get("addressedRequest", req), self.rec.slaves)
         t = self.rec.ref(path, "writeType") or self.rec.ref(path, "readType")
+        c = self._call(sub, pos, req, "write")       # methods the master serves on write (slave_variables/config_info)
+        if c is not None:
+            return self._call_answer(c, pos, self.rec.ref(path, "readType") or t)
         if sub == "device_access/soe/parameter":
             idn = req.get("idn")
             if (pos, idn) not in self.rec.soe:
-                return Answer("FAILED", note=f"{idn_text(idn)}: not recorded (Ecat SoE: IDN not existing)")
+                return Answer("FAILED", note=f"{idn_text(idn)}: Ecat SoE: Does not exist (not in the recording)")
+            data = bytes(req.get("data") or [])
+            drive = self.drives.get(pos)
             with self.lock:
-                self.soe_written[(pos, idn)] = bytes(req.get("data") or [])
-            return Answer("OK", "json", value, t, note=f"{idn_text(idn)} := {bytes(req.get('data') or []).hex(' ').upper()}")
+                self.soe_written[(pos, idn)] = data
+                done = drive.write_command(idn, data) if drive and drive.is_command(idn) else None
+            note = f"{idn_text(idn)} := {data.hex(' ').upper()}" + (f" (command {done})" if done else "")
+            return Answer("OK", "json", value, t, note=note)
         if sub == "device_access/coe/sdo":
             key = (pos, req.get("objectIndex"), req.get("subIndex"))
             if key not in self.rec.coe_entries:

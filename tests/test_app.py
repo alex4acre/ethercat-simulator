@@ -58,23 +58,81 @@ class SimTest(unittest.TestCase):
         self.assertEqual(self.sim.read(SOE, soe_req(9999)).result, "FAILED")           # not on this drive
 
     def test_online_info_by_both_address_types(self):
-        a = self.sim.read(MASTER + "device_access/slave_online_info", {"request": {"addressType": "autoincrement", "address": 0xFFFE}})
-        self.assertEqual(a.value["response"]["ethercatAddr"], 1003)
-        self.assertEqual(autoinc_pos({"addressType": "fixed", "address": 1002}, REC.slaves), 1)
+        a = self.sim.read(MASTER + "device_access/slave_online_info", {"request": {"addressType": "autoincrement", "address": 0}})
+        self.assertEqual(a.value["response"]["ethercatAddr"], 1001)
+        self.assertEqual(autoinc_pos({"addressType": "fixed", "address": 1001}, REC.slaves), 0)
+        a = self.sim.read(MASTER + "device_access/slave_online_info", {"request": {"addressType": "autoincrement", "address": 0xFFFF}})
+        self.assertEqual(a.result, "FAILED")                       # only one device on the recorded bus
 
     def test_device_calls_as_motion_sends_them(self):
         fp = lambda a: {"request": {"addressType": "fixedphysical", "address": a}}
         a = self.sim.read(MASTER + "device_access/slave_status", fp(1001))
         self.assertEqual((a.result, a.value), ("OK", {"response": {"status": 0}}))
-        a = self.sim.read(MASTER + "device_access/slave_config_info", fp(1002))
-        self.assertEqual(a.value["response"]["ethercatAddr"], 1002)
-        a = self.sim.read(MASTER + "device_access/eoe/config_info", fp(1002))
+        a = self.sim.read(MASTER + "device_access/slave_config_info", fp(1001))
+        self.assertEqual(a.value["response"]["slaveName"], "ctrlX_DRIVE_XCS2_F_H_SoE_")
+        a = self.sim.read(MASTER + "device_access/aoe/config_info", fp(1001))
         self.assertEqual(a.result, "FAILED")
         self.assertIn("Protocol not supported", a.note)
+        # the request's other fields select the answer (MOTION's axis page)
+        a = self.sim.read(MASTER + "device_access/coe/profile_channel_info", {"request": {**fp(1001)["request"], "channel": 0}})
+        self.assertIn("Invalid index", a.note)
+        # a method the master serves on write, the address inside addressedRequest
+        a = self.sim.write(MASTER + "device_access/slave_variables/config_info",
+                           {"request": {"addressedRequest": fp(1001)["request"], "varType": "output"}})
+        names = [v["variableInfo"]["name"] for v in a.value["response"]["slVarConfInfoResponseList"]]
+        self.assertIn("ctrlX_DRIVE_XCS2_F_H_SoE_/MDT.Servodrive_profile_Control_word", names)
         self.assertEqual(self.sim.read(MASTER + "device_access/slave_status", fp(1009)).result, "FAILED")
         req = soe_req(76)
         req["request"].update(addressType="fixedphysical", address=1001)
         self.assertEqual(self.sim.read(SOE, req).value["response"]["data"], [0x41, 0])
+
+    def test_soe_elements_from_the_parameter_file(self):
+        a = self.sim.read(SOE, soe_req(92, "maxValue"))
+        self.assertEqual(a.result, "OK")
+        name = bytes(self.sim.read(SOE, soe_req(99, "name")).value["response"]["data"][4:]).decode()
+        self.assertEqual(name, "Class 1 diagnostics: C0500 Reset command")
+        a = self.sim.read(SOE, soe_req(99, "unit"))
+        self.assertEqual(a.result, "FAILED")
+        self.assertIn("No unit", a.note)
+
+    def test_procedure_command_as_motion_runs_s_0_0099(self):
+        now = [100.0]
+        drive = self.sim.drives[0]
+        drive.clock = lambda: now[0]
+        state = lambda: self.sim.read(SOE, soe_req(99, "dataState")).value["response"]["data"]
+        self.assertTrue(drive.is_command(99))
+        self.assertFalse(drive.is_command(76))
+        self.assertEqual(state(), [0, 0])
+        self.sim.write(SOE, soe_req(99, data=[0, 0]))
+        self.sim.write(SOE, soe_req(99, data=[3, 0]))
+        self.assertEqual(state(), [7, 0])                          # in process
+        now[0] += 0.2
+        self.assertEqual(state(), [3, 0])                          # executed
+        self.assertTrue(drive.change_bit)
+        self.sim.write(SOE, soe_req(99, data=[0, 0]))              # the master clears the command
+        self.assertEqual(state(), [0, 0])
+        self.assertFalse(drive.change_bit)
+
+    def test_status_word_follows_the_control_word(self):
+        var = lambda area, suffix: next(v for n, v in self.sim.areas[area]["vars"].items() if n.endswith(suffix))
+        cw, sw = var("output", "MDT.Servodrive_profile_Control_word"), var("input", "AT.Servodrive_profile_Status_word")
+        cmd, act = var("output", "Cyclic_Position_control_Command_value"), var("input", "Position_actual_value")
+        out = bytearray(self.sim.image("output"))
+        shm.put(out, cw, 0x4000)                                   # enable only (as MOTION before Drive On)
+        shm.put(out, cmd, 123456)
+        self.sim.set_image("output", bytes(out))
+        self.sim.cycle()
+        s = shm.get(self.sim.image("input"), sw)
+        self.assertEqual(s & 0xC000, 0x8000)                       # Ab
+        self.assertFalse(s & 0x08)
+        self.assertNotEqual(shm.get(self.sim.image("input"), act), 123456)
+        shm.put(out, cw, 0xE000)                                   # Drive On + enable, no halt
+        self.sim.set_image("output", bytes(out))
+        self.sim.cycle()
+        s = shm.get(self.sim.image("input"), sw)
+        self.assertEqual(s & 0xC000, 0xC000)                       # AF
+        self.assertTrue(s & 0x08)                                  # follows command values
+        self.assertEqual(shm.get(self.sim.image("input"), act), 123456)
 
     def test_writes_are_stored(self):
         p = MASTER + "admin/fieldbus_status/master_state"
@@ -178,7 +236,7 @@ class WebTest(unittest.TestCase):
         web.core.sim.read(SOE, soe_req(77))
         status, s = self.call("GET", "/state")
         self.assertEqual(status, 200)
-        self.assertEqual(s["recording"]["slaves"], 3)
+        self.assertEqual(s["recording"]["slaves"], 1)
         status, log = self.call("GET", "/log?since=0")
         self.assertTrue(any(e["path"] == SOE for e in log["entries"]))
         self.assertTrue(self.call("GET", "/summary")[1])
@@ -197,6 +255,13 @@ class WebTest(unittest.TestCase):
         self.assertTrue(any(a["path"] == SOE for a in r["accesses"]))
         self.assertIn("motion/state/opstate", r["motion_snapshot"])
         self.assertTrue(os.path.exists(r["saved_as"]))
+
+    def test_report_folds_repeated_polls(self):
+        from app.core import collapse
+        e = lambda n, t, data: {"n": n, "t": t, "op": "read", "path": SOE, "args": data, "result": "OK"}
+        r = collapse([e(1, 1.0, "a"), e(2, 1.1, "a"), e(3, 1.2, "a"), e(4, 1.3, "b"), e(5, 1.4, "a")])
+        self.assertEqual([(x["n"], x.get("repeat")) for x in r], [(1, 3), (4, None), (5, None)])
+        self.assertEqual(r[0]["t_last"], 1.2)
 
     def test_images(self):
         status, vars_ = self.call("GET", "/image/input")

@@ -98,7 +98,8 @@ class DlNodes:
     # --- realtime ---------------------------------------------------------------------------------------
 
     def _cycle(self):
-        """Every cycle: Sim's input image -> input area; output area -> Sim's output image, changes logged."""
+        """Every cycle: simulated devices update the input image; Sim's input image -> input area; output area ->
+        Sim's output image, changes logged."""
         period = self.cycle_ms / 1000.0
         last_out = self.sim.image("output") if "output" in self.areas else b""
         logged, window = 0, time.monotonic()
@@ -106,6 +107,7 @@ class DlNodes:
         nxt = time.monotonic()
         while not self._stop.is_set():
             try:
+                self.sim.cycle()                 # simulated drives: status word, actual values, commands
                 if "input" in self.areas:
                     self.areas["input"].write(self.sim.image("input"))
                 if "output" in self.areas:

@@ -20,7 +20,8 @@ DEFAULTS = {"cycle_ms": 4.0}
 
 # What the report reads from the rest of the ctrlX when it is made (MOTION's side of the axis profiles)
 SNAPSHOT = ["axisprofile", "motion/state/opstate", "motion/axs", "motion/cfg"]
-SNAPSHOT_MAX_NODES = 3000
+SNAPSHOT_MAX_NODES = 1500
+SNAPSHOT_MAX_SECONDS = 15        # the report must come back while the page waits (0.1.1 took 56 s on the X3)
 
 
 class ConfigError(ValueError):
@@ -81,10 +82,12 @@ class Core:
         except Exception as e:
             return f"unknown ({e})"
 
-    def snapshot(self, roots=SNAPSHOT, limit=SNAPSHOT_MAX_NODES) -> dict:
-        """path -> value (or {"error": ...}) of every node under roots, read now through the client."""
+    def snapshot(self, roots=SNAPSHOT, limit=SNAPSHOT_MAX_NODES, seconds=SNAPSHOT_MAX_SECONDS) -> dict:
+        """path -> value (or {"error": ...}) of every node under roots, read now through the client; stops after
+        limit nodes or seconds."""
         out, todo = {}, list(roots)
-        while todo and len(out) < limit:
+        end = time.monotonic() + seconds
+        while todo and len(out) < limit and time.monotonic() < end:
             path = todo.pop(0)
             try:
                 out[path] = self.bus.read(path)
@@ -95,7 +98,7 @@ class Core:
             except Exception:
                 pass
         if todo:
-            out["(more)"] = f"stopped after {limit} nodes; {len(todo)} not read"
+            out["(more)"] = f"stopped after {len(out)} nodes; {len(todo)} not read"
         return out
 
     def report(self) -> dict:
@@ -109,7 +112,7 @@ class Core:
         accesses = []
         if os.path.exists(self.log_path):
             with open(self.log_path, encoding="utf-8") as f:
-                accesses = [json.loads(line) for line in f if line.strip()]
+                accesses = collapse(json.loads(line) for line in f if line.strip())
         r = {"app": "ecat-sim", "version": os.environ.get("SNAP_VERSION", "dev") if os.environ.get("SNAP_NAME") == "ecat-sim" else "dev",
              "made": time.strftime("%Y-%m-%d %H:%M:%S"), "plug_datalayer_shm": self.plug(),
              "state": self.state(), "calls_per_node": sim.summary(), "written": written,
@@ -136,3 +139,18 @@ class Core:
         if self.dl:
             self.dl.stop()
         self.sim.close()
+
+
+def collapse(entries) -> list:
+    """Accesses with repeats folded: an access equal to the one before it (op, path, args, result, answer) becomes
+    "repeat": n and "t_last" on that one (MOTION polls one node thousands of times; 0.1.1's report was 10 MB)."""
+    out, key = [], None
+    for e in entries:
+        k = (e.get("op"), e.get("path"), json.dumps(e.get("args"), sort_keys=True), e.get("result"), e.get("answer"))
+        if out and k == key:
+            out[-1]["repeat"] = out[-1].get("repeat", 1) + 1
+            out[-1]["t_last"] = e.get("t")
+        else:
+            out.append(e)
+            key = k
+    return out

@@ -6,7 +6,15 @@ Stands in for the EtherCAT master's Data Layer tree and logs every access.
 XCS2 SoE drive 1001, XB_EC_12 1002, Elmo Titan 1003) at the master's own Data Layer addresses, owns the master's two
 realtime areas with the recorded memory maps, and logs every access (reads with their arguments, writes, metadata,
 browse, and changes of the output process data). Its purpose: see what MOTION (axis profiles) and the PLC do with
-the master, so the simulator can answer it. Process data stays at its recorded values (no drive behaviour yet).
+the master, so the simulator can answer it.
+
+**0.1.2: the SoE drive behaves** (`app/soe_drive.py`, from the ctrlX DRIVE functions manual ch. 8.3 and S-0-0099/0134/0135):
+procedure commands (attribute bit 19) acknowledge in the data status (write 3 -> 7 in process -> 3 executed, command
+change bit set; write 0 -> 0, bit cleared), the status word follows the control word (Ab 10 / AF 11, "follows command
+values", operation mode), the actual position follows the command position in AF, diagnostic number A0012/A0010/A0102.
+The drive's parameters come from its .par file (`tools/par_to_soe.py`): value, attribute, name, unit, min, max.
+Other devices and protocols (CoE, EoE, AoE) answer as the recorded master did. Planned for 0.2.0: the core only
+simulates the EtherCAT interface and routes every device call to a per-device module.
 
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
 the EtherCAT master app is NOT installed.
@@ -39,7 +47,8 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `app/shm.py` | realtime memory owner through the library's C API (ctypes), process image values |
 | `app/recording.py`, `app/data/master.jsonl` | the recording the app serves |
 | `recordings/<device-date>/` | raw read-only recordings (REST, Data Layer client, drive dumps, the running ENI/ini) |
-| `tools/` | recording tools: `ecat_record.py` (REST), `dl_record.py` + `dl_json.py` (Data Layer client, run in a 24.04 container), `drive_dump.py` (SoE/CoE), `make_recording.py` (merge -> app/data/master.jsonl) |
+| `app/soe_drive.py` | the simulated SoE drive: procedure commands, status word, actual position |
+| `tools/` | recording tools: `ecat_record.py` (REST), `dl_record.py` + `dl_json.py` (Data Layer client, run in a 24.04 container), `drive_dump.py` (SoE/CoE over the bus), `par_to_soe.py` (SoE parameters from a .par file), `args_record.py` (device calls), `make_recording.py` (merge -> app/data/master.jsonl) |
 | `app/provider.py` | the app's own Data Layer nodes |
 | `app/fake.py` | the simulated ctrlX for development; demo accesses for the page |
 | `app/web.py` | REST routes |

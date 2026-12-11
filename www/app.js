@@ -61,7 +61,26 @@ const pauseBtn = h("button", { class: "ui-btn", title: "Stop updating the list (
 const downloadBtn = h("button", { class: "ui-btn", title: "Download the whole access log of this run (JSON lines)",
   onclick: () => { location.href = API + "/log/file?token=" + encodeURIComponent(TOKEN); } }, UI.icon("download"), " Download");
 const reportBtn = h("button", { class: "ui-btn", title: "Download one file with everything for the test: status, every access, calls per node, what was written, process images and MOTION's axis profiles and axes as they are now (also saved on the device)",
-  onclick: () => { location.href = API + "/report?token=" + encodeURIComponent(TOKEN); } }, UI.icon("save"), " Report");
+  onclick: makeReport }, UI.icon("save"), " Report");
+async function makeReport() {
+  // fetch + file save, so the page shows that the report is being made (reading MOTION's side takes seconds)
+  reportBtn.disabled = true;
+  const label = reportBtn.lastChild.textContent;
+  reportBtn.lastChild.textContent = " Making report...";
+  try {
+    const r = await fetch(API + "/report", { headers: { Authorization: "Bearer " + TOKEN } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const blob = await r.blob();
+    const a = h("a", { href: URL.createObjectURL(blob), download: "ecat-sim-report-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "") + ".json" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) {
+    banner("Report failed: " + e.message);
+  } finally {
+    reportBtn.disabled = false;
+    reportBtn.lastChild.textContent = label;
+  }
+}
 const clearBtn = h("button", { class: "ui-btn", title: "Clear the list on the page (the log file keeps everything)", onclick: async () => {
   await api("DELETE", "/log"); entries = []; drawLog(); loadSummary();
 } }, UI.icon("delete"), " Clear");
