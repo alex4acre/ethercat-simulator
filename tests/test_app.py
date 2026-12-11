@@ -340,3 +340,66 @@ class WebTest(unittest.TestCase):
         self.assertIn("Master/States.Current", names)
         self.assertEqual(self.call("PUT", "/image/input", {"name": "Master/States.Current", "value": 4})[0], 200)
         self.assertEqual(self.call("PUT", "/image/input", {"name": "nope", "value": 4})[0], 404)
+
+
+@unittest.skipUnless(__import__("app.wasmhost", fromlist=["x"]).available(), "wasmtime not available")
+class BusWebTest(WebTest):
+    """Bus file, modules and devices over REST (each change restarts the simulated bus)."""
+
+    def raw(self, method, path, data: bytes):
+        req = urllib.request.Request(self.base + BASE + "/api/v1" + path, data=data, method=method,
+                                     headers={"Content-Type": "application/octet-stream"})
+        try:
+            with self.opener.open(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"null")
+
+    def test_bus_modules_devices(self):
+        import base64
+        s, b = self.call("GET", "/bus")
+        self.assertEqual(s, 200)
+        self.assertEqual(b["bus"]["source"], "built-in bus (X3 .22, XCS2)")
+        dev = b["modules"]["devices"][0]
+        self.assertEqual((dev["module"], dev["status"]), ("soe-servo 1.0.0", "running"))
+        self.assertEqual(dev["data"], {"par": "par.par"})
+
+        s, d = self.call("PATCH", "/devices/ctrlX_DRIVE_XCS2_F_H_SoE_", {"settings": {"command_ms": 20}})
+        self.assertEqual((s, d["settings"]["command_ms"]), (200, 20))
+        s, d = self.call("PATCH", "/devices/ctrlX_DRIVE_XCS2_F_H_SoE_", {"settings": {"command_ms": "fast"}})
+        self.assertEqual(s, 400)
+        s, d = self.call("GET", "/devices/0/state")
+        self.assertEqual((s, d["parameters"]), (200, 1123))
+
+        s, d = self.raw("PUT", "/devices/ctrlX_DRIVE_XCS2_F_H_SoE_/data/par?file=x.txt", b"nope")
+        self.assertEqual(s, 400)
+
+        with open(os.path.join(ROOT, "app", "data", "modules", "soe-servo-1.0.0.ecsm"), "rb") as f:
+            s, d = self.raw("PUT", "/modules", f.read())
+        self.assertEqual((s, d), (200, {"name": "soe-servo", "version": "1.0.0"}))
+        s, d = self.raw("PUT", "/modules", b"not a zip")
+        self.assertEqual(s, 400)
+
+        # the 3-device bus of 12-10: the XCS2 keeps its module and .par (by name), the others have none
+        with open(os.path.join(ROOT, "recordings", "x3-22-1210", "master-22-1210.xml"), "rb") as x:
+            eni = base64.b64encode(x.read()).decode()
+        s, d = self.call("PUT", "/bus", {"eni_b64": eni})
+        self.assertEqual((s, d["source"], len(d["devices"])), (200, "uploaded ENI", 3))
+        s, b = self.call("GET", "/bus")
+        self.assertEqual([x["status"] for x in b["modules"]["devices"]], ["running", "no module", "no module"])
+        self.assertEqual(web.core.sim.areas["input"]["size"], 240)
+        s, d = self.call("DELETE", "/bus")
+        self.assertEqual((s, len(d["devices"])), (200, 1))
+        s, d = self.call("DELETE", "/modules/soe-servo")
+        self.assertEqual(s, 200)
+        s, d = self.call("DELETE", "/modules/soe-servo")
+        self.assertEqual(s, 404)                               # the built-in one stays
+
+    def test_permissions_in_the_snap(self):
+        os.environ["SNAP_NAME"] = app.NAME
+        try:
+            s, d = self.call("DELETE", "/bus")
+            self.assertEqual(s, 403)
+            self.assertIn("ecat-sim.web.rw.modules", d["error"])
+        finally:
+            del os.environ["SNAP_NAME"]

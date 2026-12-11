@@ -2,6 +2,30 @@
   "$schema": "https://json-schema.boschrexroth.com/ctrlx-automation/ctrlx-core/apps/package-manifest/package-manifest.v1.6.schema.json",
   "version": "1.0.0",
   "id": "ecat-sim",
+  "scopes-declaration": [
+    {
+      "identifier": "ecat-sim.web",
+      "name": "EtherCAT Simulator",
+      "description": "The simulated EtherCAT master and its device modules",
+      "scopes": [
+        {
+          "identifier": "ecat-sim.web.r",
+          "name": "Read",
+          "description": "See the bus, devices, modules and the access log; download the report"
+        },
+        {
+          "identifier": "ecat-sim.web.rw",
+          "name": "Read and write",
+          "description": "Also change settings, device settings and data files (.par), and process inputs"
+        },
+        {
+          "identifier": "ecat-sim.web.rw.modules",
+          "name": "Change the simulated system",
+          "description": "Also upload the ENI and device modules, and choose which module simulates which device"
+        }
+      ]
+    }
+  ],
   "services": {
     "proxyMapping": [
       {

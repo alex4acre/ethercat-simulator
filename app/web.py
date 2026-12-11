@@ -12,15 +12,50 @@ active configuration's load/save hooks: app/framework/web.py).
   GET    /image/<input|output>  process image variables with their values
   PUT    /image/input           {"name", "value"}: set an input variable (e.g. a drive's status word)
   GET    /config, PATCH /config settings (cycle_ms)
+  GET    /bus                   the bus (ENI source, devices) and its modules
+  PUT    /bus                   {"eni_b64", "ini_b64"}: a new ENI (+ ini) for the bus      (rw.modules)
+  DELETE /bus                   back to the built-in bus                                   (rw.modules)
+  PUT    /modules               body = a .ecsm module file                                 (rw.modules)
+  DELETE /modules/<name>        remove an uploaded module                                  (rw.modules)
+  PATCH  /devices/<name>        {"module": name|""|null} (rw.modules), {"settings": {...}} (rw)
+  PUT    /devices/<name>/data/<key>?file=<file name>   body = a data file (e.g. the drive's .par)   (rw)
+  GET    /devices/<position>/state                     what the device's module reports
+
+Permissions (package manifest scopes; rexroth-device.all.rwx allows everything):
+  ecat-sim.web.r  read;  ecat-sim.web.rw  settings, device settings and data, process inputs;
+  ecat-sim.web.rw.modules  ENI, modules and which module simulates which device.
 """
 
+import base64
 import json
 import os
 
 import app
 from app.framework.web import ApiHandler, HttpError
+from app.wasmhost import ModuleError
 
 core = None          # set by main
+
+SCOPE_ADMIN = "rexroth-device.all.rwx"
+ACCESS = {
+    "r": {SCOPE_ADMIN, "ecat-sim.web.r", "ecat-sim.web.rw", "ecat-sim.web.rw.modules"},
+    "rw": {SCOPE_ADMIN, "ecat-sim.web.rw", "ecat-sim.web.rw.modules"},
+    "modules": {SCOPE_ADMIN, "ecat-sim.web.rw.modules"},
+}
+MAX_UPLOAD = 64 * 1024 * 1024
+
+
+def token_scopes(auth_header: str) -> set:
+    """Scopes of the bearer token (not verified here: /ecat-sim/api is restricted, so the reverse proxy already
+    refused invalid tokens)."""
+    if not auth_header or not auth_header.lower().startswith("bearer "):
+        return set()
+    try:
+        payload = auth_header.split()[1].split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        return set(json.loads(base64.urlsafe_b64decode(payload)).get("scope", []))
+    except (IndexError, ValueError):
+        return set()
 
 
 class RequestHandler(ApiHandler):
@@ -36,7 +71,60 @@ class RequestHandler(ApiHandler):
         ("PUT", r"/image/input", "put_input"),
         ("GET", r"/config", "get_config"),
         ("PATCH", r"/config", "patch_config"),
+        ("GET", r"/bus", "get_bus"),
+        ("PUT", r"/bus", "put_bus"),
+        ("DELETE", r"/bus", "delete_bus"),
+        ("PUT", r"/modules", "put_module"),
+        ("DELETE", r"/modules/([^/]+)", "delete_module"),
+        ("PATCH", r"/devices/([^/]+)", "patch_device"),
+        ("PUT", r"/devices/([^/]+)/data/([^/]+)", "put_device_data"),
+        ("GET", r"/devices/(\d+)/state", "get_device_state"),
     ]
+    ERRORS = ((ModuleError, 400),)
+    MAX_BODY = 16 * 1024 * 1024       # an ENI in base64 JSON (large buses: several MB)
+
+    def need(self, access: str):
+        if os.environ.get("SNAP_NAME") != app.NAME:
+            return                                   # development mode: no ctrlX tokens
+        if not ACCESS[access] & token_scopes(self.headers.get("Authorization")):
+            raise HttpError(403, "missing permission, one of: " + ", ".join(sorted(ACCESS[access])))
+
+    def get_bus(self):
+        self.send_json(200, {"bus": core.bus_state(), "modules": core.sim.devices.state() if core.sim.devices else None})
+
+    def put_bus(self):
+        self.need("modules")
+        d = self.read_json()
+        try:
+            eni = base64.b64decode(d.get("eni_b64") or "", validate=True)
+            ini = base64.b64decode(d.get("ini_b64") or "", validate=True)
+        except ValueError:
+            raise HttpError(400, "eni_b64 / ini_b64 must be base64")
+        self.send_json(200, core.put_eni(eni, ini))
+
+    def delete_bus(self):
+        self.need("modules")
+        self.send_json(200, core.delete_eni())
+
+    def put_module(self):
+        self.need("modules")
+        self.send_json(200, core.put_module(self.read_body(MAX_UPLOAD)))
+
+    def delete_module(self, name):
+        self.need("modules")
+        self.send_json(200, core.delete_module(name))
+
+    def patch_device(self, name):
+        d = self.read_json()
+        self.need("modules" if "module" in d else "rw")
+        self.send_json(200, core.put_device(name, d))
+
+    def put_device_data(self, name, key):
+        self.need("rw")
+        self.send_json(200, core.put_device_data(name, key, self.q("file", key), self.read_body(MAX_UPLOAD)))
+
+    def get_device_state(self, pos):
+        self.send_json(200, core.device_state(int(pos)))
 
     def get_state(self):
         self.send_json(200, core.state())
@@ -55,6 +143,7 @@ class RequestHandler(ApiHandler):
             self.send_file(f.read(), os.path.basename(core.log_path), "application/x-ndjson")
 
     def clear_log(self):
+        self.need("rw")
         core.sim.clear_log()
         self.no_content()
 
@@ -72,6 +161,7 @@ class RequestHandler(ApiHandler):
         self.send_json(200, core.sim.variables(area))
 
     def put_input(self):
+        self.need("rw")
         d = self.read_json()
         name = d.get("name")
         if "input" not in core.sim.areas or name not in core.sim.areas["input"]["vars"]:
@@ -86,6 +176,7 @@ class RequestHandler(ApiHandler):
         self.send_json(200, core.config)
 
     def patch_config(self):
+        self.need("rw")
         self.send_json(200, core.update_config(self.read_json()))
 
     def configuration_loaded(self):

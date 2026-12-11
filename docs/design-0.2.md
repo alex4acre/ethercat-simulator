@@ -235,6 +235,21 @@ them.
 There is no WASI: no files, no network, no clock beyond `now_us`, no randomness, no environment. A module can only
 change its own device's inputs and its own answers.
 
+**As built (0.2.0, `modules/sdk/ecsm.rs`):**
+- `alloc(len) -> ptr` (and optional `free(ptr, len)`): the host places `init`/`mailbox`/`settings` input and
+  the two cycle buffers with it.
+- `mailbox(ptr, len)` and `state()` return an `i64`: pointer << 32 | length of the JSON answer, valid until the
+  next call.
+- A mailbox request is `{"protocol": "SoE", "op": "read" | "write", "request": {...}}`, the request as it comes
+  over the Data Layer. The answer is `{"response": {...}}` or `{"error": "Ecat SoE: ..."}`.
+- Data files reach `init` base64 encoded in its JSON (`"data": {"par": "..."}`). The process data variables come
+  with bit offsets relative to the device's own slice.
+- Step budgets: `init` 2 000 000 000 (once, before OP; soe-servo parses the .22 XCS2 .par in 91 M steps, about
+  20 ms on the VM). `mailbox`/`settings`/`state` 50 000 000. `cycle` from `cycle_steps` in `module.json`
+  (soe-servo: 20 000), capped at 200 000.
+- An import call costs a trip into Python (about 30 µs). soe-servo calls `now_us` only while a command runs.
+- The compiled machine code is cached in the snap's common folder (`compiled/`), not in the configuration.
+
 The process data passes as raw bytes, the device's own slice laid out by the ENI. Mailbox calls and `init`/`state`
 pass JSON, because they are rare and easy to debug.
 

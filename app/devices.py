@@ -229,9 +229,14 @@ class DeviceSet:
         out = {"host": self.error or (f"wasmtime {self.host.version}, loop {self.loop.mode}" if self.host and self.loop
                                        else f"wasmtime {self.host.version}" if self.host else ""),
                "modules": [{"name": p.name, "version": p.version, "title": p.manifest.get("title", ""),
-                            "file": os.path.basename(p.path)} for p in self.packages],
+                            "file": os.path.basename(p.path), "builtin": self._builtin(p),
+                            "matches": p.manifest.get("matches") or [], "settings": p.manifest.get("settings") or [],
+                            "data": p.manifest.get("data") or []} for p in self.packages],
                "devices": [r.info() for r in self.runs]}
         return out
+
+    def _builtin(self, pkg) -> bool:
+        return bool(self.builtin_dir) and os.path.abspath(pkg.path).startswith(os.path.abspath(self.builtin_dir) + os.sep)
 
     def device_state(self, pos: int):
         r = self.run_at(pos)

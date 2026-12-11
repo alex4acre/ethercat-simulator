@@ -53,12 +53,32 @@ class Core:
         os.makedirs(log_dir, exist_ok=True)
         self.log_path = os.path.join(log_dir, time.strftime("access-%Y%m%d-%H%M%S.jsonl"))
         self.data_dir = data_dir
-        self.eni_source, bus_model = self.load_bus()
-        self.sim = Sim(Recording(recording_path), self.log_path, bus=bus_model, data_dir=data_dir,
-                       builtin_dir=os.path.dirname(recording_path), app_log=log,
-                       cache_dir=os.path.join(os.path.dirname(os.path.abspath(log_dir)), "compiled"))
+        self.builtin_dir = os.path.dirname(recording_path)
+        self.cache_dir = os.path.join(os.path.dirname(os.path.abspath(log_dir)), "compiled")
+        self.recording = Recording(recording_path)
         self.dl = None                     # DlNodes on a ctrlX
+        self._served_on = None             # (system, provider) once serve() ran
+        self.sim = self._make_sim()
         self._plug = self.plug()
+
+    def _make_sim(self):
+        self.eni_source, bus_model = self.load_bus()
+        return Sim(self.recording, self.log_path, bus=bus_model, data_dir=self.data_dir, builtin_dir=self.builtin_dir,
+                   app_log=self.log, cache_dir=self.cache_dir)
+
+    def restart(self, why: str):
+        """Build the bus and its devices again (new ENI, module, data file): like the real master reading a new
+        configuration, the master's nodes and areas go away for a moment."""
+        with self.lock:
+            self.log(f"Restarting the simulated bus: {why}")
+            if self.dl:
+                self.dl.stop()
+                self.dl = None
+            self.sim.close()
+            self.sim = self._make_sim()
+            if self._served_on:
+                self.serve(*self._served_on)
+            return self.bus_state()
 
     def load_bus(self):
         """The bus: bus/eni.xml (+ eni.ini) in the app data, else the built-in .22 bus (app/data/default-eni.*).
@@ -89,6 +109,7 @@ class Core:
     def serve(self, system, provider):
         """Publish the simulated master on the Data Layer."""
         from app.dlnodes import DlNodes
+        self._served_on = (system, provider)
         self.dl = DlNodes(self.sim, system, provider, log=self.log, cycle_ms=self.config["cycle_ms"])
         self.dl.start()
 
@@ -163,6 +184,134 @@ class Core:
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s
 
+    # --- bus file, modules, devices (app data; each change restarts the bus) ---------------------------------
+
+    def put_eni(self, eni: bytes, ini: bytes = b"") -> dict:
+        from app.eni import Bus
+        try:
+            bus = Bus.parse(eni, ini)
+        except Exception as e:
+            raise ValueError(f"not an ENI file: {e}")
+        if not bus.devices:
+            raise ValueError("the ENI has no devices")
+        folder = os.path.join(self.data_dir, "bus")
+        os.makedirs(folder, exist_ok=True)
+        _write(os.path.join(folder, "eni.xml"), eni)
+        if ini:
+            _write(os.path.join(folder, "eni.ini"), ini)
+        elif os.path.exists(os.path.join(folder, "eni.ini")):
+            os.remove(os.path.join(folder, "eni.ini"))
+        return self.restart(f"new ENI with {len(bus.devices)} devices")
+
+    def delete_eni(self) -> dict:
+        for n in ("eni.xml", "eni.ini"):
+            p = os.path.join(self.data_dir, "bus", n)
+            if os.path.exists(p):
+                os.remove(p)
+        return self.restart("back to the built-in bus")
+
+    def put_module(self, data: bytes) -> dict:
+        from app import wasmhost
+        folder = os.path.join(self.data_dir, "modules")
+        os.makedirs(folder, exist_ok=True)
+        tmp = os.path.join(folder, ".upload.ecsm")
+        _write(tmp, data)
+        try:
+            pkg = wasmhost.Package(tmp)
+            wasmhost.Host(self.cache_dir).compile(pkg)        # refuse what does not compile or needs other imports
+        except wasmhost.ModuleError:
+            os.remove(tmp)
+            raise
+        for old in os.listdir(folder):
+            if old.endswith(".ecsm") and old.rsplit("-", 1)[0] == pkg.name:
+                os.remove(os.path.join(folder, old))
+        os.replace(tmp, os.path.join(folder, f"{pkg.name}-{pkg.version}.ecsm"))
+        self.restart(f"module {pkg.name} {pkg.version} uploaded")
+        return {"name": pkg.name, "version": pkg.version}
+
+    def delete_module(self, name: str) -> dict:
+        folder = os.path.join(self.data_dir, "modules")
+        gone = [f for f in (os.listdir(folder) if os.path.isdir(folder) else [])
+                if f.endswith(".ecsm") and f.rsplit("-", 1)[0] == name]
+        if not gone:
+            raise KeyError(f"no uploaded module {name!r} (built-in modules cannot be removed)")
+        for f in gone:
+            os.remove(os.path.join(folder, f))
+        return self.restart(f"module {name} removed")
+
+    def _devices_json(self) -> dict:
+        try:
+            with open(os.path.join(self.data_dir, "devices.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def put_device(self, name: str, changes: dict) -> dict:
+        """{"module": name | "" (none) | null (automatic), "settings": {...}}: module changes restart the bus,
+        settings go to the running module at once."""
+        devs = self.sim.devices
+        run = next((r for r in devs.runs if r.device.name == name), None) if devs else None
+        if run is None:
+            raise KeyError(f"no device {name!r} on the bus")
+        cfg = self._devices_json()
+        entry = cfg.setdefault(name, {})
+        restart = False
+        if "module" in changes:
+            m = changes["module"]
+            if m is None:
+                entry.pop("module", None)
+            elif m != "" and not any(p.name == m for p in devs.packages):
+                raise ValueError(f"module {m!r} is not installed")
+            else:
+                entry["module"] = m
+            restart = True
+        if "settings" in changes:
+            new = changes["settings"]
+            if not isinstance(new, dict):
+                raise ValueError("settings must be an object")
+            known = {s["key"]: s for s in (run.pkg.manifest.get("settings") or [])} if run.pkg else {}
+            for k, v in new.items():
+                if k not in known:
+                    raise ValueError(f"{name}: no setting {k!r}")
+                t = known[k].get("type")
+                if t == "bool" and not isinstance(v, bool) or t in ("float", "int") and (isinstance(v, bool) or not isinstance(v, (int, float))):
+                    raise ValueError(f"{k}: a {t} is expected")
+            if run.inst and run.status == "running" and not restart:
+                run.inst.settings(new)                     # the module may refuse (ModuleError -> 400)
+            run.settings.update(new)
+            entry.setdefault("settings", {}).update(new)
+        _write(os.path.join(self.data_dir, "devices.json"), json.dumps(cfg, indent=1).encode())
+        if restart:
+            self.restart(f"{name}: module {entry.get('module', 'automatic')!r}")
+        return next(r.info() for r in self.sim.devices.runs if r.device.name == name)
+
+    def put_device_data(self, name: str, key: str, filename: str, data: bytes) -> dict:
+        devs = self.sim.devices
+        run = next((r for r in devs.runs if r.device.name == name), None) if devs else None
+        if run is None or not run.pkg:
+            raise KeyError(f"no device {name!r} with a module")
+        spec = next((d for d in run.pkg.manifest.get("data") or [] if d["key"] == key), None)
+        if spec is None:
+            raise KeyError(f"module {run.pkg.name} has no data {key!r}")
+        ext = os.path.splitext(filename)[1].lower()
+        if spec.get("types") and ext not in [t.lower() for t in spec["types"]]:
+            raise ValueError(f"{spec.get('title', key)}: a {', '.join(spec['types'])} file is expected")
+        if "/" in name or name.startswith("."):
+            raise ValueError("bad device name")
+        folder = os.path.join(self.data_dir, "devices", name)
+        os.makedirs(folder, exist_ok=True)
+        for old in os.listdir(folder):
+            if old.startswith(key + "."):
+                os.remove(os.path.join(folder, old))
+        _write(os.path.join(folder, key + ext), data)
+        self.restart(f"{name}: {key} file {filename}")
+        return next(r.info() for r in self.sim.devices.runs if r.device.name == name)
+
+    def device_state(self, pos: int):
+        if not self.sim.devices:
+            raise KeyError("no device modules")
+        return self.sim.devices.device_state(pos)
+
     def bus_state(self) -> dict:
         m = self.sim.master
         if not m:
@@ -193,3 +342,10 @@ def collapse(entries) -> list:
             out.append(e)
             key = k
     return out
+
+
+def _write(path: str, data: bytes):
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)

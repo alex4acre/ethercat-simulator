@@ -47,6 +47,181 @@ function drawStatus(s) {
   ]));
 }
 
+// ---------- bus, devices, modules ----------
+// Changes that rebuild the bus (ENI, module, data file) restart the simulated master: asked first (UI.confirmWrite).
+
+const RESTART = "The simulated bus restarts: MOTION and the PLC see the EtherCAT master go away for a moment.";
+const busHost = h("div"), deviceHost = h("div"), modulesHost = h("div");
+let busData = null, openDevice = null;
+
+function pickFiles(accept, multiple) {
+  return new Promise((resolve) => {
+    const inp = h("input", { type: "file", accept, multiple: !!multiple, style: "display:none" });
+    inp.onchange = () => { resolve([...inp.files]); inp.remove(); };
+    document.body.appendChild(inp);
+    inp.click();
+  });
+}
+const b64 = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(",", 2)[1] || "");
+  r.onerror = () => reject(new Error(`${file.name}: not readable`));
+  r.readAsDataURL(file);
+});
+function button(label, hint, iconName, onclick, opts = {}) {
+  const b = h("button", { class: "ui-btn", title: hint, disabled: !!opts.disabled }, iconName ? UI.icon(iconName) : null, label);
+  b.onclick = async () => {
+    b.disabled = true;
+    try { await onclick(); } catch (e) { banner(e.message); } finally { b.disabled = !!opts.disabled; }
+  };
+  return b;
+}
+
+async function uploadEni() {
+  const files = await pickFiles(".xml,.ini", true);
+  const eni = files.find((f) => f.name.toLowerCase().endsWith(".xml")), ini = files.find((f) => f.name.toLowerCase().endsWith(".ini"));
+  if (!eni) { if (files.length) banner("Pick the ENI (.xml), and its .ini with it if there is one"); return; }
+  if (!UI.confirmWrite(`Use ${eni.name}${ini ? " + " + ini.name : ""} as the bus`, RESTART)) return;
+  const r = await api("PUT", "/bus", { eni_b64: await b64(eni), ini_b64: ini ? await b64(ini) : "" });
+  banner(`Bus from ${eni.name}: ${r.devices.length} devices`, true);
+  await loadBus();
+}
+async function builtinBus() {
+  if (!UI.confirmWrite("Go back to the built-in bus (X3 .22, XCS2)", RESTART)) return;
+  await api("DELETE", "/bus");
+  banner("Built-in bus", true);
+  await loadBus();
+}
+async function uploadModule() {
+  const [f] = await pickFiles(".ecsm");
+  if (!f) return;
+  if (!UI.confirmWrite(`Install the module ${f.name}`, RESTART)) return;
+  const r = await api("PUT", "/modules", await f.arrayBuffer(), { raw: true });
+  const m = await r.json();
+  banner(`Module ${m.name} ${m.version} installed`, true);
+  await loadBus();
+}
+async function removeModule(m) {
+  if (!UI.confirmWrite(`Remove the uploaded module ${m.name} ${m.version}`, RESTART + (m.builtin ? "" : " A built-in module of the same name takes over, if there is one."))) return;
+  await api("DELETE", "/modules/" + encodeURIComponent(m.name));
+  banner(`Module ${m.name} removed`, true);
+  await loadBus();
+}
+async function uploadData(dev, spec) {
+  const [f] = await pickFiles((spec.types || []).join(","));
+  if (!f) return;
+  if (!UI.confirmWrite(`Use ${f.name} as ${spec.title || spec.key} of ${dev.name}`, RESTART)) return;
+  await api("PUT", `/devices/${encodeURIComponent(dev.name)}/data/${encodeURIComponent(spec.key)}?file=${encodeURIComponent(f.name)}`, await f.arrayBuffer(), { raw: true });
+  banner(`${dev.name}: ${f.name} in use`, true);
+  await loadBus();
+}
+
+const moduleOf = (dev) => (busData.modules.modules || []).find((m) => dev.module.startsWith(m.name + " "));
+const hex = (n) => n === undefined || n === null ? "" : "0x" + Number(n).toString(16).toUpperCase().padStart(8, "0");
+const STATUS_HINT = {
+  running: "The module simulates the device", failed: "The module stopped: see the reason; the device's inputs keep their last values",
+  "no module": "No module simulates this device: the master answers for it, its process data stays as it is, mailbox calls are not supported",
+  "not started": "The module was not started",
+};
+
+function moduleChoice(dev) {
+  const names = (busData.modules.modules || []).map((m) => m.name);
+  const cur = dev.module ? dev.module.split(" ")[0] : "(none)";
+  return UI.field(cur, async (v) => {
+    const module = v === "(none)" ? "" : v;
+    if (!UI.confirmWrite(`${dev.name}: simulate with ${module || "no module"}`, RESTART)) throw new Error("not changed");
+    await api("PATCH", "/devices/" + encodeURIComponent(dev.name), { module });
+    await loadBus();
+  }, { choices: [...names, "(none)"], hint: "Which module simulates this device (picked automatically from the device's identity until set here)" });
+}
+
+function drawBus() {
+  const b = busData.bus, m = busData.modules;
+  const uploaded = b.source === "uploaded ENI";
+  const rows = [
+    ["Bus", b.source, uploaded ? "The ENI uploaded here (app data of the active configuration)" : "Upload an ENI to simulate another bus"],
+    ["Cycle time", b.cycle_us ? `${b.cycle_us} µs` : "–", "From the ENI's ini (CycleTimeUs)"],
+    ["Process image", b.input_bytes !== undefined ? `inputs ${b.input_bytes} bytes, outputs ${b.output_bytes} bytes` : "–", "realtime_data/input and output, laid out like the real master"],
+    ["Module host", m ? m.host : "–", "WebAssembly runtime for the device modules; native = all devices in one call per cycle"],
+  ];
+  const devices = m ? m.devices : [];
+  const table = UI.table([
+    { label: "Pos", hint: "Position on the bus", get: (d) => d.position, num: true },
+    { label: "Address", hint: "EtherCAT address", get: (d) => d.address, num: true },
+    { label: "Name", hint: "Device name in the ENI", get: (d) => d.name, cls: "ui-wrap" },
+    { label: "Vendor / product", hint: "Identity in the ENI", get: (d) => `${hex(d.identity.vendorId)} / ${hex(d.identity.productCode)}`, cls: "ui-mono" },
+    { label: "Mailbox", hint: "Mailbox protocols in the ENI", get: (d) => d.protocols.join(", ") },
+    { label: "Module", hint: "The module simulating the device", get: (d) => moduleChoice(d) },
+    { label: "Status", hint: "Whether the module runs", get: (d) => h("span", { class: d.status === "failed" ? "bad" : null, title: d.error || STATUS_HINT[d.status] || "" }, d.status + (d.error ? ": " + d.error : "")), cls: "ui-wrap" },
+    { label: "", hint: "The device's settings, data and what its module reports", get: (d) => button("Details", `Show ${d.name}'s settings, data files and state`, null, async () => { openDevice = d.name; drawDevice(); deviceHost.scrollIntoView({ behavior: "smooth" }); }) },
+  ], devices, { key: (d) => d.name, empty: "No devices in the ENI" });
+  busHost.replaceChildren(UI.settings(rows), h("h4", { title: "The devices of the ENI, in bus order" }, "Devices"), table);
+  drawDevice();
+  drawModules();
+}
+
+async function drawDevice() {
+  const dev = openDevice && busData && (busData.modules.devices || []).find((d) => d.name === openDevice);
+  if (!dev) { deviceHost.replaceChildren(); return; }
+  if (UI.busy(deviceHost)) return;
+  const mod = dev.module ? moduleOf(dev) : null;
+  const parts = [];
+  const settings = (mod ? mod.settings : []).map((s) => {
+    const v = dev.settings[s.key] ?? s.default;
+    return [s.title || s.key, UI.field(v, async (text) => {
+      let value = text;
+      if (s.type === "bool") value = text === "true";
+      else if (s.type === "float" || s.type === "int") { value = Number(text); if (!Number.isFinite(value)) throw new Error("a number is expected"); }
+      await api("PATCH", "/devices/" + encodeURIComponent(dev.name), { settings: { [s.key]: value } });
+      dev.settings[s.key] = value;
+    }, { hint: s.note || s.title }), (s.unit ? s.unit + ". " : "") + (s.note || ""), null, "set." + s.key];
+  });
+  const data = (mod ? mod.data : []).map((spec) => [spec.title || spec.key,
+    h("span", {}, dev.data[spec.key] ? dev.data[spec.key] + " " : h("span", { class: "bad" }, "missing "),
+      button("Upload", `Upload ${spec.title || spec.key} (${(spec.types || []).join(", ")}) for ${dev.name}`, "upload", () => uploadData(dev, spec))),
+    (spec.per === "device" ? "One per device" : "") + (spec.required ? ", needed to start the module" : ""), null, "data." + spec.key]);
+  parts.push(UI.settings([
+    ["Module", dev.module || "none", dev.error || STATUS_HINT[dev.status] || dev.status],
+    ...settings, ...data,
+  ]));
+  let state = null;
+  if (dev.status === "running") {
+    try { state = await api("GET", `/devices/${dev.position}/state`); } catch (e) { state = { error: e.message }; }
+  }
+  if (state && typeof state === "object") {
+    parts.push(h("h4", { title: "What the module reports about its device" }, "Module state"),
+      UI.settings(Object.entries(state).map(([k, v]) => [k, typeof v === "object" ? JSON.stringify(v) : String(v), ""])));
+  }
+  if (dev.log && dev.log.length) parts.push(h("h4", { title: "The module's last log lines" }, "Module log"), h("pre", { class: "ui-wrap" }, dev.log.join("\n")));
+  deviceHost.replaceChildren(UI.section(`Device ${dev.position}: ${dev.name}`, h("div", {}, ...parts), {
+    key: "device", buttons: [button("Close", "Hide the device details", "close", async () => { openDevice = null; drawDevice(); })] }));
+}
+
+function drawModules() {
+  const mods = busData.modules ? busData.modules.modules : [];
+  modulesHost.replaceChildren(UI.table([
+    { label: "Module", hint: "Module name", get: (m) => m.name },
+    { label: "Version", hint: "Module version", get: (m) => m.version },
+    { label: "Simulates", hint: "What the module simulates", get: (m) => m.title, cls: "ui-wrap" },
+    { label: "Fits", hint: "Devices the module is picked for automatically", get: (m) => m.matches.map((x) => Object.entries(x).map(([k, v]) => `${k} ${Array.isArray(v) ? v.join("+") : hex(v)}`).join(", ")).join("; "), cls: "ui-wrap" },
+    { label: "Source", hint: "Built into the app, or uploaded (app data)", get: (m) => m.builtin ? "built-in" : "uploaded" },
+    { label: "", hint: "Remove an uploaded module", get: (m) => m.builtin ? "" : button("Remove", `Remove the uploaded module ${m.name}`, "delete", () => removeModule(m)) },
+  ], mods, { key: (m) => m.name, empty: "No modules (wasmtime missing?)" }));
+}
+
+async function loadBus() {
+  busData = await api("GET", "/bus");
+  if (!UI.busy(busHost)) drawBus();
+}
+
+$("bus").replaceChildren(UI.section("Bus", busHost, { key: "bus", buttons: [
+  button("Upload ENI", "Simulate the bus of an ENI file (pick the .xml, and its .ini with it); kept in the active configuration", "upload", uploadEni),
+  button("Built-in bus", "Go back to the bus built into the app (X3 .22 with the XCS2)", "undo", builtinBus),
+] }), deviceHost);
+$("modules").replaceChildren(UI.section("Device modules", modulesHost, { key: "modules", buttons: [
+  button("Upload module", "Install a device module (.ecsm); it replaces an installed module of the same name", "upload", uploadModule),
+] }));
+
 // ---------- access log ----------
 
 const logBody = h("div");
@@ -176,6 +351,8 @@ async function poll() {
 
 drawLog();
 poll();
+loadBus().catch((e) => banner(e.message));
+every(3000, () => loadBus().catch(() => {}));
 loadSummary().catch((e) => banner(e.message));
 every(1000, pollLog);
 every(3000, poll);
