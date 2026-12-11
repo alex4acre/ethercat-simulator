@@ -40,7 +40,7 @@ protocol DRIVE Connect uses for real drives (TCP 35021). Each device gets its ow
 drive's parameters, and S-0-0051, S-0-0135 and the other values DRIVE Connect polls are live. The device's Details show the
 address and a connection file for DRIVE Connect (Download). ecat-sim doesn't write into DRIVE Connect's folder.
 Put the file there only while the simulator runs: an entry nobody answers blocked DRIVE Connect's drive list for about
-8 minutes (seen 2026-12-11), real drives included. Not tested on a ctrlX yet; the protocol was, with
+8 minutes (seen 2026-12-11), real drives included. Tested on the X3 on 2026-12-11 with two simulated drives; the protocol before that with
 `tools/sip_probe.py` on a VM.
 
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where

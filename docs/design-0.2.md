@@ -461,9 +461,9 @@ modules in separate processes with restricted rights, with less isolation. This 
 
 ## 12. Open points
 
-1. **S/IP for DRIVE Connect: built, not tested on a ctrlX yet.** Measured on .22 (2026-12-11) with `tools/sip_probe.py` on
+1. **S/IP for DRIVE Connect: works on the X3 (0.3.0, 2026-12-11).** Measured on .22 (2026-12-11) with `tools/sip_probe.py` on
    a VM: DRIVE Connect accepts a drive from an extra connections file, reads it and writes to it, and it dials addresses
-   on the ctrlX itself. Open: the same with the app on the ctrlX at 127.0.1.1. DRIVE Engineering itself is not tested.
+   on the ctrlX itself. With the app on the ctrlX, two drives (127.0.1.1, .2): read, write, live position. DRIVE Engineering itself is not tested.
    How S/IP differs from SoE (read from the real XCS2, `modules/soe-servo/src/sip.rs`, `tests/test_sip.py`):
    - lists and texts have no 4 byte length header;
    - IDNs are 4 bytes, so the attribute's length code and the maximum length change with them;
