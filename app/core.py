@@ -52,9 +52,33 @@ class Core:
         self.recording_path = recording_path
         os.makedirs(log_dir, exist_ok=True)
         self.log_path = os.path.join(log_dir, time.strftime("access-%Y%m%d-%H%M%S.jsonl"))
-        self.sim = Sim(Recording(recording_path), self.log_path)
+        self.data_dir = data_dir
+        self.eni_source, bus_model = self.load_bus()
+        self.sim = Sim(Recording(recording_path), self.log_path, bus=bus_model)
         self.dl = None                     # DlNodes on a ctrlX
         self._plug = self.plug()
+
+    def load_bus(self):
+        """The bus: bus/eni.xml (+ eni.ini) in the app data, else the built-in .22 bus (app/data/default-eni.*).
+        Returns (source text, Bus)."""
+        from app.eni import Bus
+        for folder, source in ((os.path.join(self.data_dir, "bus"), "uploaded ENI"),
+                               (os.path.join(os.path.dirname(self.recording_path)), "built-in bus (X3 .22, XCS2)")):
+            name = "eni" if source == "uploaded ENI" else "default-eni"
+            xml = os.path.join(folder, name + ".xml")
+            if os.path.exists(xml):
+                ini = os.path.join(folder, name + ".ini")
+                with open(xml, "rb") as f:
+                    eni_bytes = f.read()
+                ini_bytes = b""
+                if os.path.exists(ini):
+                    with open(ini, "rb") as f:
+                        ini_bytes = f.read()
+                try:
+                    return source, Bus.parse(eni_bytes, ini_bytes)
+                except Exception as e:
+                    self.log(f"{xml}: {e}")
+        return "recording only", None
 
     @property
     def config(self) -> dict:
@@ -131,9 +155,21 @@ class Core:
              "recording": {"file": os.path.basename(self.recording_path), "types": len(rec.types),
                            "nodes": len(rec.nodes), "slaves": len(rec.slaves), "soe": len(rec.soe),
                            "coe": len(rec.coe_entries)},
+             "bus": self.bus_state(),
              "accesses": self.sim.count, "log_file": self.log_path, "cycle_ms": self.config["cycle_ms"],
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s
+
+    def bus_state(self) -> dict:
+        m = self.sim.master
+        if not m:
+            return {"source": self.eni_source, "devices": []}
+        return {"source": self.eni_source, "cycle_us": m.bus.cycle_us, "input_bytes": m.in_size,
+                "output_bytes": m.out_size,
+                "devices": [{"position": d.position, "address": d.phys_addr, "name": d.name,
+                             "vendor_id": d.identity.get("vendorId"), "product_code": d.identity.get("productCode"),
+                             "protocols": d.protocols, "recorded": d.position in self.sim.rec_pos}
+                            for d in m.bus.devices]}
 
     def stop(self):
         if self.dl:

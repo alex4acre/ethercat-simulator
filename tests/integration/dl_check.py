@@ -67,7 +67,57 @@ def user_access(lib, user, revision, size, write: bytes = None):
         lib.DLR_userEndAccess(user)
 
 
+def check_flatbuffers():
+    """Maps and node metadata built from the ENIs (app/fbs.py) decode the same as the real master's, both buses."""
+    import base64
+    from comm.datalayer import MemoryMap, Metadata
+    from app import fbs
+    from app.eni import Bus
+    from app.master import Master
+
+    def s(x):
+        return x.decode() if isinstance(x, bytes) else x
+
+    def md(m):
+        o = m.Operations()
+        return (m.NodeClass(), o.Read(), o.Write(), o.Create(), o.Delete(), o.Browse(), s(m.Description()),
+                s(m.DescriptionUrl()), s(m.DisplayName()), m.DisplayFormat(), s(m.Unit()),
+                [(s(m.References(i).Type()), s(m.References(i).TargetAddress())) for i in range(m.ReferencesLength())],
+                [(s(m.Extensions(i).Key()), s(m.Extensions(i).Value())) for i in range(m.ExtensionsLength())])
+
+    def mm(b):
+        m = MemoryMap.MemoryMap.GetRootAs(b, 0)
+        return [(s(v.Name()), v.Bitoffset(), v.Bitsize(), s(v.Type()), md(v.Metadata()))
+                for v in (m.Variables(i) for i in range(m.VariablesLength()))]
+
+    rec = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "recordings")
+    for eni, dl in (("x3-22-1210/master-22-1210", "x3-22-1210/dl.jsonl"), ("x3-22-1211b/master-22-1211", "x3-22-1211b/dl.jsonl")):
+        with open(os.path.join(rec, eni + ".xml"), "rb") as x, open(os.path.join(rec, eni + ".ini"), "rb") as i:
+            m = Master(Bus.parse(x.read(), i.read()))
+        nodes = m.data_nodes()
+        same = maps = map_diff = 0
+        bad = []
+        with open(os.path.join(rec, dl)) as f:
+            for line in f:
+                d = json.loads(line)
+                for area in ("input", "output"):
+                    if d["path"] == RT + area + "/map" and d.get("fbs"):
+                        equal = mm(fbs.memory_map(m.memory_map(area))) == mm(base64.b64decode(d["fbs"]))
+                        maps += equal
+                        map_diff += not equal
+                g = nodes.get(d["path"])
+                if g and g.get("meta_json") and d.get("meta"):
+                    a = md(Metadata.Metadata.GetRootAs(fbs.metadata(g["meta_json"]), 0))
+                    b = md(Metadata.Metadata.GetRootAs(base64.b64decode(d["meta"]), 0))
+                    same += a == b
+                    if a != b:
+                        bad.append(d["path"])
+        check(not bad and same > 20, f"{eni}: node metadata from the ENI = recorded for {same} nodes {bad[:2]}")
+        check(maps >= 2 and not map_diff, f"{eni}: memory maps from the ENI = recorded ({maps} same, {map_diff} different)")
+
+
 def main():
+    check_flatbuffers()
     system = ctrlxdatalayer.system.System("")
     system.start(True)                         # with a broker: this is the local Data Layer
     provider = system.factory().create_provider("ipc://")

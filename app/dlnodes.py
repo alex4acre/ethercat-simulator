@@ -11,7 +11,7 @@ import json
 import threading
 import time
 
-from app import shm
+from app import fbs, shm
 from app.sim import RT
 
 CATCH_ALL = "fieldbuses/ethercat/master/**"
@@ -54,8 +54,9 @@ class DlNodes:
             self._register(path)
         for k, a in self.sim.areas.items():
             try:
+                map_fbs = a.get("map_fbs") or fbs.memory_map(a["map_json"])
                 self.areas[k] = shm.RtArea(self.system.factory(), self.provider, RT + k, a["size"], a["type"],
-                                           a["map_fbs"], a["revision"])
+                                           map_fbs, a["revision"])
                 self.status["areas"][k] = f"{a['size']} bytes, {len(a['vars'])} variables"
             except Exception as e:
                 self.status["areas"][k] = f"not created: {e}"
@@ -227,8 +228,14 @@ class DlNodes:
         a = self.sim.remove(address)
         cb(getattr(self.Result, a.result, self.Result.FAILED), None)
 
+    def _meta(self, node):
+        if node and not node.get("meta") and node.get("meta_json"):
+            node["meta"] = fbs.metadata(node["meta_json"])          # built once, on first use
+        return node.get("meta") if node else None
+
     def on_metadata(self, userdata, address, cb):
-        node = self.sim.rec.nodes.get(address)
+        node = self.sim.nodes.get(address)
+        self._meta(node)
         self.sim.log("metadata", address, None, None, result="OK" if node and node.get("meta") else "INVALID_ADDRESS")
         if not node or not node.get("meta"):
             cb(self.Result.INVALID_ADDRESS, None)
@@ -238,7 +245,7 @@ class DlNodes:
             cb(self.Result.OK, v)
 
     def on_browse(self, userdata, address, cb):
-        node = self.sim.rec.nodes.get(address)
+        node = self.sim.nodes.get(address)
         self.sim.log("browse", address, None, None, result="OK" if node else "INVALID_ADDRESS")
         if node is None:
             cb(self.Result.INVALID_ADDRESS, None)

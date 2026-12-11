@@ -240,3 +240,56 @@ class Master:
         out["admin/distributed_clocks/config_info"] = {"response": self.dc_master_config()}
         out["device_access/slave_address_mapping"] = {"response": self.address_mapping()}
         return out
+
+    # --- realtime data nodes (realtime_data/<area>/data/...) ------------------------------------------------
+
+    def data_nodes(self) -> dict:
+        """Path -> node (the recording's node form, with "meta_json" in place of the metadata bytes) for every
+        variable and folder below realtime_data/<area>/data; the data node itself only gets its browse list."""
+        out = {}
+        for area in ("input", "output"):
+            rt = RT + area
+            base = rt + "/data"
+            out[base] = {"browse": set()}
+            for row in self.memory_map(area)["variables"]:
+                parts = row["name"].split("/")
+                for i in range(len(parts) - 1):          # folders
+                    parent = "/".join([base] + parts[:i])
+                    folder = "/".join([base] + parts[:i + 1])
+                    out[parent].setdefault("browse", set()).add(parts[i])
+                    if folder not in out:
+                        out[folder] = {"path": folder, "browse": set(), "refs": {"rtNode": rt},
+                                       "ops": _ops(browse=True), "read_result": "INVALID_ADDRESS", "vtype": None,
+                                       "meta_json": _node_meta("Folder", _ops(browse=True), "", "", [], rt)}
+                out["/".join([base] + parts[:-1])]["browse"].add(parts[-1])
+                m = row["metadata"]
+                path = base + "/" + row["name"]
+                out[path] = {"path": path, "browse": [], "refs": {"rtNode": rt}, "ops": m["operations"],
+                             "read_result": "OK", "vtype": VTYPES.get(row["type"], "UINT8"), "json": 0,
+                             "meta_json": _node_meta("Variable", m["operations"], m["description"], m["unit"],
+                                                     m["references"], rt)}
+        for n in out.values():
+            n["browse"] = sorted(n["browse"])
+        return out
+
+
+VTYPES = {"types/plc/bit": "BOOL8", "types/plc/bool": "BOOL8", "types/plc/byte": "UINT8", "types/plc/usint": "UINT8",
+          "types/plc/sint": "INT8", "types/plc/word": "UINT16", "types/plc/uint": "UINT16", "types/plc/int": "INT16",
+          "types/plc/dword": "UINT32", "types/plc/udint": "UINT32", "types/plc/dint": "INT32",
+          "types/plc/lword": "UINT64", "types/plc/ulint": "UINT64", "types/plc/lint": "INT64",
+          "types/plc/real": "FLOAT32", "types/plc/lreal": "FLOAT64"}
+
+
+def _ops(read=False, write=False, browse=False):
+    return {"read": read, "write": write, "create": False, "delete": False, "browse": browse}
+
+
+def _node_meta(node_class, ops, description, unit, refs, rt_node):
+    """A realtime data node's metadata as the master's nodes have it: the map row's references plus rtNode (sorted
+    by type), the qos.lossless extension, no display name, the unit only when there is one."""
+    m = {"nodeClass": node_class, "operations": ops, "description": description, "descriptionUrl": "",
+         "displayFormat": "Auto", "extensions": [{"key": "qos.lossless", "value": "true"}],
+         "references": sorted(list(refs) + [{"type": "rtNode", "targetAddress": rt_node}], key=lambda r: r["type"])}
+    if unit:
+        m["unit"] = unit
+    return m

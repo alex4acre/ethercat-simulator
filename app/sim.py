@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: MIT
 
-"""The simulated EtherCAT master: answers every access with what the recorded master answered, and logs it.
+"""The simulated EtherCAT master: answers every access and logs it.
+
+With a bus (app/eni.py, from an ENI) everything that depends on the bus is built by app/master.py: realtime areas,
+memory maps, the data nodes, device configuration/online/DC info, counts, checksums. The recording supplies the rest
+of the master's tree (types, admin nodes) and, for devices that match a recorded one (name + identity), their
+recorded mailbox answers until the device modules take that over.
 
 Sim holds the logic and needs no Data Layer library (unit tests run it directly):
   read(path, args)   -> Answer       recorded value, written value, process image value, or an answer computed
@@ -18,6 +23,7 @@ import threading
 import time
 
 from app import shm
+from app.master import Master
 from app.soe_drive import SoeDrive
 
 MASTER = "fieldbuses/ethercat/master/instances/ethercatmaster/"
@@ -64,8 +70,15 @@ def autoinc_pos(request: dict, slaves: dict):
 
 class Sim:
 
-    def __init__(self, recording, log_file: str = None, log_size=20000, clock=time.time):
+    def __init__(self, recording, log_file: str = None, log_size=20000, clock=time.time, bus=None):
         self.rec = recording
+        self.master = Master(bus) if bus is not None else None
+        self.nodes = dict(recording.nodes)         # path -> node (recorded, or generated from the bus)
+        self.generated = {}                        # path -> JSON value built from the bus
+        self.slaves = dict(recording.slaves)       # bus position -> {"ethercatAddr", ...} for addressing
+        self.rec_pos = {p: p for p in recording.slaves}   # bus position -> recorded position (same device)
+        if self.master:
+            self._apply_bus()
         self.clock = clock
         self.lock = threading.RLock()
         self.written = {}                 # path -> value written (JSON form), served on later reads
@@ -75,23 +88,56 @@ class Sim:
         self.count = 0
         self.counts = collections.Counter()           # (op, path) -> calls
         self.log_file = open(log_file, "a", encoding="utf-8") if log_file else None
-        self.areas = self._areas()        # "input"/"output" -> {"size", "type", "vars", "revision", "map_fbs"}
+        self.areas = self._areas()        # "input"/"output" -> {"size", "type", "vars", "revision", "map_fbs"|"map_json"}
         self.images = {k: bytearray(a["size"]) for k, a in self.areas.items()}
         self._seed_images()
         self.drives = self._drives()      # bus position -> SoeDrive
 
+    def _recorded_config(self, rpos) -> dict:
+        return next((c.get("response") or {} for k, c in self.rec.calls.items()
+                     if k[0] == "device_access/slave_config_info" and k[1] == rpos and "response" in c), {})
+
     def _drives(self) -> dict:
-        """A simulated SoE drive for every recorded device with SoE parameters; its process data found by the
-        device name (slave_config_info) as the prefix of the variable names."""
+        """A simulated SoE drive for every device with recorded SoE parameters; its process data found by the
+        device name as the prefix of the variable names."""
         out = {}
-        for pos in sorted({p for p, _ in self.rec.soe}):
-            info = next((c.get("response") or {} for k, c in self.rec.calls.items()
-                         if k[0] == "device_access/slave_config_info" and k[1] == pos and "response" in c), {})
-            name = info.get("slaveName", "")
+        recorded = {p for p, _ in self.rec.soe}
+        for pos, rpos in sorted(self.rec_pos.items()):
+            if rpos not in recorded:
+                continue
+            name = self._recorded_config(rpos).get("slaveName", "")
             variables = {n: (k, v) for k, a in self.areas.items() for n, v in a["vars"].items()
                          if name and n.startswith(name + "/")}
-            out[pos] = SoeDrive(pos, name, self.rec.soe, variables)
+            params = {(pos, idn): p for (rp, idn), p in self.rec.soe.items() if rp == rpos}
+            out[pos] = SoeDrive(pos, name, params, variables)
         return out
+
+    # --- the bus from the ENI ------------------------------------------------------------------------------
+
+    def _apply_bus(self):
+        m = self.master
+        data_roots = tuple(RT + a + "/data/" for a in ("input", "output"))
+        for p in [p for p in self.nodes if p.startswith(data_roots)]:
+            del self.nodes[p]
+        for path, node in m.data_nodes().items():
+            if path in self.nodes and path.endswith("/data"):
+                self.nodes[path] = dict(self.nodes[path], browse=node["browse"])
+            else:
+                self.nodes[path] = dict(node, kind="node", meta=None)
+        for sub, value in m.master_nodes().items():
+            if MASTER + sub in self.nodes:
+                self.generated[MASTER + sub] = value
+        self.slaves = {d.position: {"ethercatAddr": d.phys_addr} for d in m.bus.devices}
+        recorded = {}
+        for rpos in self.rec.slaves:
+            c = self._recorded_config(rpos)
+            ident = c.get("slaveIdentity") or {}
+            recorded[(c.get("slaveName"), ident.get("vendorId"), ident.get("productCode"))] = rpos
+        self.rec_pos = {}
+        for d in m.bus.devices:
+            rpos = recorded.get((d.name, d.identity.get("vendorId"), d.identity.get("productCode")))
+            if rpos is not None:
+                self.rec_pos[d.position] = rpos
 
     def cycle(self):
         """One bus cycle of the simulated devices (called by the realtime loop between its area copies)."""
@@ -144,10 +190,10 @@ class Sim:
     def served_paths(self) -> list:
         """The recorded node paths the app registers (the realtime areas themselves come from the library)."""
         area_paths = {RT + k + s for k in self.areas for s in AREA_NODES}
-        return sorted(p for p in self.rec.nodes if p and p not in area_paths)
+        return sorted(p for p in self.nodes if p and p not in area_paths)
 
     def ops(self, path: str) -> dict:
-        return (self.rec.nodes.get(path) or {}).get("ops") or {}
+        return (self.nodes.get(path) or {}).get("ops") or {}
 
     def read(self, path: str, args=None) -> Answer:
         a = self._read(path, args)
@@ -155,7 +201,7 @@ class Sim:
         return a
 
     def _read(self, path, args):
-        node = self.rec.nodes.get(path)
+        node = self.nodes.get(path)
         if node is None:
             return Answer("INVALID_ADDRESS", note="not a recorded node")
         var = self._rt_var(path)
@@ -171,6 +217,8 @@ class Sim:
         with self.lock:
             if path in self.written:
                 return self._json_answer(path, self.written[path], "readType", "written value")
+        if path in self.generated:
+            return self._json_answer(path, self.generated[path], "readType", "from the ENI")
         if node.get("read_result") != "OK":
             return Answer(node.get("read_result") or "FAILED",
                           note="recorded result" + (" (call with arguments not simulated)" if args is not None else ""))
@@ -182,11 +230,11 @@ class Sim:
         t = self.rec.ref(path, ref) or self.rec.ref(path, "readType")
         if t:
             return Answer("OK", "json", value, t, note=note and f"{note}: {_short(value)}")
-        return Answer("OK", "simple", value, vtype=(self.rec.nodes.get(path) or {}).get("vtype", ""),
+        return Answer("OK", "simple", value, vtype=(self.nodes.get(path) or {}).get("vtype", ""),
                       note=note and f"{note}: {_short(value)}")
 
     def write(self, path: str, value) -> Answer:
-        node = self.rec.nodes.get(path)
+        node = self.nodes.get(path)
         if node is None:
             a = Answer("INVALID_ADDRESS", note="not a recorded node")
         else:
@@ -226,20 +274,27 @@ class Sim:
         req = (args or {}).get("request") if isinstance(args, dict) else None
         if not isinstance(req, dict):
             return None
-        pos = autoinc_pos(req.get("addressedRequest", req), self.rec.slaves)
+        pos = autoinc_pos(req.get("addressedRequest", req), self.slaves)
         if (sub in ("device_access/slave_online_info", "device_access/soe/parameter") or sub.startswith("device_access/coe/")
-                or any(k[0] == sub for k in self.rec.calls)):
-            if pos is None or pos not in self.rec.slaves:
+                or sub in BUS_CALLS or any(k[0] == sub for k in self.rec.calls)):
+            if pos is None or pos not in self.slaves:
                 return Answer("FAILED", note="no device at this address (Ecat: Device not found)")
         t = self.rec.ref(path, "readType")
-        c = self._call(sub, pos, req, "read")
+        if self.master and sub in BUS_CALLS and BUS_CALLS[sub][1] == "read":
+            d = self.master.bus.devices[pos]
+            return Answer("OK", "json", {"response": BUS_CALLS[sub][0](self.master, d, req)}, t,
+                          note=f"position {pos}: from the ENI")
+        if self.master and pos not in self.rec_pos:
+            return Answer("FAILED", note=f"position {pos}: {sub} not simulated for this device yet")
+        rpos = self.rec_pos.get(pos, pos)
+        c = self._call(sub, rpos, req, "read")
         if c is not None and sub != "device_access/slave_online_info":
             return self._call_answer(c, pos, t)
         if sub == "device_access/slave_online_info":
-            return Answer("OK", "json", {"response": self.rec.slaves[pos]}, t, note=f"online info of position {pos}")
+            return Answer("OK", "json", {"response": self.rec.slaves[rpos]}, t, note=f"online info of position {pos}")
         if sub == "device_access/soe/parameter":
             idn, flags = req.get("idn"), req.get("elementFlags")
-            p = self.rec.soe.get((pos, idn))
+            p = self.rec.soe.get((rpos, idn))
             if p is None:
                 return Answer("FAILED", note=f"{idn_text(idn)}: Ecat SoE: Does not exist (not in the recording)")
             drive = self.drives.get(pos)
@@ -252,7 +307,7 @@ class Sim:
                     state = drive.data_state(idn)
                 data = [state, 0]
             else:
-                e = self.rec.soe_elements.get((pos, idn, flags))
+                e = self.rec.soe_elements.get((rpos, idn, flags))
                 if e is None:
                     return Answer("FAILED", note=f"{idn_text(idn)}: element {flags} not recorded")
                 if "error" in e:
@@ -263,16 +318,16 @@ class Sim:
             return Answer("OK", "json", {"response": {"elementFlags": flags, "data": list(data)}}, t,
                           note=f"{idn_text(idn)} {flags}: {bytes(data).hex(' ').upper()}")
         if sub == "device_access/coe/object_dictionary_list":
-            r = self.rec.coe_lists.get((pos, req.get("listType")))
+            r = self.rec.coe_lists.get((rpos, req.get("listType")))
             return Answer("OK", "json", {"response": r}, t, note=f"CoE list {req.get('listType')}") if r is not None \
                 else Answer("FAILED", note="not recorded")
         if sub == "device_access/coe/object_description":
-            r = self.rec.coe_objects.get((pos, req.get("objectIndex")))
+            r = self.rec.coe_objects.get((rpos, req.get("objectIndex")))
             return Answer("OK", "json", {"response": r}, t, note=f"CoE {req.get('objectIndex', 0):#06x}") \
                 if r is not None else Answer("FAILED", note="not recorded")
         if sub in ("device_access/coe/entry_description", "device_access/coe/sdo"):
             key = (pos, req.get("objectIndex"), req.get("subIndex"))
-            e = self.rec.coe_entries.get(key)
+            e = self.rec.coe_entries.get((rpos,) + key[1:])
             where = f"CoE {key[1] or 0:#06x}:{key[2]}"
             if e is None:
                 return Answer("FAILED", note=f"{where}: not recorded")
@@ -302,14 +357,21 @@ class Sim:
         req = (value or {}).get("request") if isinstance(value, dict) else None
         if not isinstance(req, dict):
             return None
-        pos = autoinc_pos(req.get("addressedRequest", req), self.rec.slaves)
+        pos = autoinc_pos(req.get("addressedRequest", req), self.slaves)
         t = self.rec.ref(path, "writeType") or self.rec.ref(path, "readType")
-        c = self._call(sub, pos, req, "write")       # methods the master serves on write (slave_variables/config_info)
+        if self.master and sub in BUS_CALLS and BUS_CALLS[sub][1] == "write":
+            if pos is None or pos not in self.slaves:
+                return Answer("FAILED", note="no device at this address (Ecat: Device not found)")
+            d = self.master.bus.devices[pos]
+            return Answer("OK", "json", {"response": BUS_CALLS[sub][0](self.master, d, req)},
+                          self.rec.ref(path, "readType") or t, note=f"position {pos}: from the ENI")
+        rpos = self.rec_pos.get(pos, pos)
+        c = self._call(sub, rpos, req, "write")       # methods the master serves on write (slave_variables/config_info)
         if c is not None:
             return self._call_answer(c, pos, self.rec.ref(path, "readType") or t)
         if sub == "device_access/soe/parameter":
             idn = req.get("idn")
-            if (pos, idn) not in self.rec.soe:
+            if (rpos, idn) not in self.rec.soe:
                 return Answer("FAILED", note=f"{idn_text(idn)}: Ecat SoE: Does not exist (not in the recording)")
             data = bytes(req.get("data") or [])
             drive = self.drives.get(pos)
@@ -320,7 +382,7 @@ class Sim:
             return Answer("OK", "json", value, t, note=note)
         if sub == "device_access/coe/sdo":
             key = (pos, req.get("objectIndex"), req.get("subIndex"))
-            if key not in self.rec.coe_entries:
+            if (rpos,) + key[1:] not in self.rec.coe_entries:
                 return Answer("FAILED", note="not recorded")
             with self.lock:
                 self.sdo_written[key] = bytes(req.get("data") or [])
@@ -330,6 +392,14 @@ class Sim:
     # --- process images -------------------------------------------------------------------------------
 
     def _areas(self) -> dict:
+        if self.master:
+            out = {}
+            for k in ("input", "output"):
+                m = self.master.memory_map(k)
+                out[k] = {"size": self.master.in_size if k == "input" else self.master.out_size,
+                          "type": shm.INPUT if k == "input" else shm.OUTPUT,
+                          "vars": {v["name"]: v for v in m["variables"]}, "revision": m["revision"], "map_json": m}
+            return out
         out = {}
         for k in ("input", "output"):
             info = (self.rec.nodes.get(RT + k + "/info") or {}).get("json_value")
@@ -349,7 +419,8 @@ class Sim:
         return None
 
     def _seed_images(self):
-        """Start values: what the real master's process data nodes showed when recorded."""
+        """Start values: what the real master's process data nodes showed when recorded (same name and size);
+        with a bus, the master's own variables from the ENI/ini and the master in OP."""
         for k, a in self.areas.items():
             for name, v in a["vars"].items():
                 node = self.rec.nodes.get(RT + k + "/data/" + name)
@@ -358,6 +429,17 @@ class Sim:
                         shm.put(self.images[k], v, node["json"])
                     except (ValueError, TypeError, KeyError):
                         pass
+        if self.master and "input" in self.areas:
+            dc = self.master.dc_master_config()
+            seed = {"Master/States.Current": 8, "Master/States.Requested": 8,
+                    "Master/Task.CycleTime": self.master.bus.cycle_us * 1000,
+                    "Master/DistributedClocks.OutputShiftTime": dc["outputShiftTime"],
+                    "Master/DistributedClocks.SendOffset": dc["sendOffset"],
+                    "Master/SyncUnits/default.WkcValidIn": True, "Master/SyncUnits/default.WkcValidOut": True}
+            for name, value in seed.items():
+                v = self.areas["input"]["vars"].get(name)
+                if v:
+                    shm.put(self.images["input"], v, value)
 
     def image(self, area: str) -> bytes:
         with self.lock:
@@ -382,6 +464,17 @@ class Sim:
         return [{"name": n, "bitoffset": v["bitoffset"], "bitsize": v["bitsize"], "type": v.get("type", ""),
                  "value": shm.get(img, v)} for n, v in sorted(self.areas[area]["vars"].items(),
                                                               key=lambda x: x[1]["bitoffset"])]
+
+
+# device calls the core answers from the bus: sub-path -> (Master method, request method)
+BUS_CALLS = {
+    "device_access/slave_config_info": (lambda m, d, req: m.slave_config_info(d), "read"),
+    "device_access/slave_online_info": (lambda m, d, req: m.slave_online_info(d), "read"),
+    "device_access/distributed_clock/config_info": (lambda m, d, req: m.dc_config(d), "read"),
+    "device_access/distributed_clock/online_info": (lambda m, d, req: m.dc_online(d), "read"),
+    "device_access/slave_status": (lambda m, d, req: {"status": 0}, "read"),
+    "device_access/slave_variables/config_info": (lambda m, d, req: m.slave_variables(d, req.get("varType")), "write"),
+}
 
 
 def idn_text(idn) -> str:

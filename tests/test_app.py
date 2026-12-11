@@ -173,6 +173,30 @@ class SimTest(unittest.TestCase):
         self.assertEqual(idn_text(0x8000 + 4000), "P-0-4000")
 
 
+def default_bus():
+    from app.eni import Bus
+    d = os.path.join(ROOT, "app", "data")
+    with open(os.path.join(d, "default-eni.xml"), "rb") as x, open(os.path.join(d, "default-eni.ini"), "rb") as i:
+        return Bus.parse(x.read(), i.read())
+
+
+class SimFromEniTest(SimTest):
+    """The same checks with the bus built from the ENI (0.2 core) instead of the recorded maps and answers."""
+
+    def setUp(self):
+        super().setUp()
+        self.sim = Sim(REC, bus=default_bus())
+
+    def test_bus_answers_come_from_the_eni(self):
+        a = self.sim.read(MASTER + "device_access/slave_config_info",
+                          {"request": {"addressType": "fixedphysical", "address": 1001}})
+        self.assertEqual(a.result, "OK")
+        self.assertIn("from the ENI", a.note)
+        self.assertEqual(a.value["response"]["slaveName"], "ctrlX_DRIVE_XCS2_F_H_SoE_")
+        self.assertEqual(self.sim.areas["input"]["size"], 208)
+        self.assertIn("meta_json", self.sim.nodes[RT + "input/data/Master/Task.CycleTime"])
+
+
 class CoreTest(unittest.TestCase):
 
     def setUp(self):
