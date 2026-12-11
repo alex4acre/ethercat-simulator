@@ -13,8 +13,26 @@ procedure commands (attribute bit 19) acknowledge in the data status (write 3 ->
 change bit set; write 0 -> 0, bit cleared), the status word follows the control word (Ab 10 / AF 11, "follows command
 values", operation mode), the actual position follows the command position in AF, diagnostic number A0012/A0010/A0102.
 The drive's parameters come from its .par file (`tools/par_to_soe.py`): value, attribute, name, unit, min, max.
-Other devices and protocols (CoE, EoE, AoE) answer as the recorded master did. Planned for 0.2.0: the core only
-simulates the EtherCAT interface and routes every device call to a per-device module.
+Other devices and protocols (CoE, EoE, AoE) answer as the recorded master did.
+
+**0.2.0: the core builds the bus from the ENI, devices are WebAssembly modules.** Process image, memory maps, master
+variables, device configuration and online info are generated from the ENI/ini the way the real master lays them out.
+Every device is simulated by a module (`.ecsm` = zip with `module.json` + `module.wasm` + data), precompiled and
+instantiated before OP and run by wasmtime (native C loop over all devices per cycle). Built in: `soe-servo` (Rust,
+`modules/soe-servo`, reads the device's .par file). Devices without a module answer as the recording did. The page
+shows the bus, a device table (module choice, status, Details: settings, data upload, module state) and the uploaded
+modules. Permissions: `ecat-sim.web.r` (read), `.rw` (settings, inputs), `.rw.modules` (modules, ENI, data files).
+
+**0.2.1: it takes ENI downloads like the master.** `admin/fieldbus_status/master_state` runs the state machine
+(init/preop/safeop/op; process data stops below safeop). `admin/fieldbus_config` accepts an ENI/ini only in init;
+the checksum follows, and the next op restarts the simulator on the new bus. So I/O Engineering (and io-config) can
+download to it as to the real master.
+
+**Bus source** (Bus section buttons): by default the master's own files in the active configuration,
+`comm.ethercat.master/config/ethercatmaster/ethercat.xml` + `.ini` (where I/O Engineering downloads land). Downloads and
+"Upload ENI" are saved there; the files they replace are kept in `ecat-sim/bus-backup/<stamp>-ethercat.*`. Without
+them: an ENI uploaded with 0.2.0 (`ecat-sim/bus/eni.xml`), then the built-in bus (`app/data/default-eni.*`, the X3 .22
+XCS2). "Built-in bus" forces the built-in one; "Configured bus" goes back.
 
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
 the EtherCAT master app is NOT installed.
@@ -32,7 +50,7 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 
 - **Web UI / REST:** `https://<ctrlx>/ecat-sim` (sidebar entry "EtherCAT Simulator"); REST under `/ecat-sim/api/v1`, protected by the ctrlX proxy (bearer token).
 - **Data Layer:** the recorded `fieldbuses/ethercat/master/...` tree and its 73 types; own nodes `ecat-sim/state` (JSON string), `ecat-sim/accesses` (uint64).
-- **Settings:** `ecat-sim/config.json` in the app data of the active configuration (`cycle_ms`, default 4).
+- **Settings:** `ecat-sim/config.json` in the app data of the active configuration (`cycle_ms`, default 4; `bus_source` `configuration` or `builtin`). Device choices in `ecat-sim/devices.json`, per-device files in `ecat-sim/devices/<name>/`, uploaded modules in `ecat-sim/modules/`; compiled modules in `$SNAP_COMMON/compiled` (not in the configuration).
 - **Access log:** `$SNAP_COMMON/logs/access-<start>.jsonl`, one JSON object per access; Download button on the page.
 
 ## Layout
@@ -47,7 +65,12 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `app/shm.py` | realtime memory owner through the library's C API (ctypes), process image values |
 | `app/recording.py`, `app/data/master.jsonl` | the recording the app serves |
 | `recordings/<device-date>/` | raw read-only recordings (REST, Data Layer client, drive dumps, the running ENI/ini) |
-| `app/soe_drive.py` | the simulated SoE drive: procedure commands, status word, actual position |
+| `app/soe_drive.py` | the 0.1.2 SoE drive in Python (fallback when wasmtime is missing) |
+| `app/eni.py`, `app/master.py`, `app/fbs.py` | ENI/ini parser; the master's layout, configuration and online info from it; flatbuffer builders |
+| `app/wasmhost.py`, `app/devices.py` | WebAssembly host (packages, compile cache, instances, cycle loop); devices and their modules |
+| `native/cycle.c` | the native cycle loop (`app/_cycle.so`) |
+| `modules/` | `sdk/ecsm.rs` (module helper, no crates), `soe-servo/`, `build.sh` (compiles in the 24.04 container with rustc-1.97, zips to `app/data/modules`) |
+| `app/data/` | built-in bus (`default-eni.*`), modules, default device files (XCS2 .par) |
 | `tools/` | recording tools: `ecat_record.py` (REST), `dl_record.py` + `dl_json.py` (Data Layer client, run in a 24.04 container), `drive_dump.py` (SoE/CoE over the bus), `par_to_soe.py` (SoE parameters from a .par file), `args_record.py` (device calls), `make_recording.py` (merge -> app/data/master.jsonl) |
 | `app/provider.py` | the app's own Data Layer nodes |
 | `app/fake.py` | the simulated ctrlX for development; demo accesses for the page |
@@ -61,7 +84,8 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 ## Develop
 
     ECAT_SIM_FAKE=1 python3 -m app.main          # http://127.0.0.1:12387/ecat-sim/?token=dev
-    python3 -m unittest -q                       # unit tests against the fake (app + framework)
+    python3 -m unittest -q                       # unit tests against the fake (app + framework; wasmtime wheel unzipped in .dev/wasmtime-x86_64)
+    modules/build.sh                             # rebuild the built-in modules (container smtest)
     python3 tests/ui/ui_check.py <folder>        # headless Firefox check (see the file for set-up)
     ctrlx-baseline/tools/dl_container.sh check . # real Data Layer library (Ubuntu 24.04 container)
 

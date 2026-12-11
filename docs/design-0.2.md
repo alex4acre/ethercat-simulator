@@ -331,12 +331,17 @@ and backups, as the baseline asks:
 
 ```
 ecat-sim/
-  config.json                 core settings (cycle, which ENI)
-  bus/eni.xml, bus/eni.ini    the bus
+  config.json                 core settings (cycle, bus_source)
+  bus/eni.xml, bus/eni.ini    the bus uploaded with 0.2.0 (fallback)
+  bus-backup/                 ENI/ini replaced by a download or upload (0.2.1)
   modules/<name>/<version>/   module.json, module.wasm, data/
   devices.json                per device (by ENI name): module, version, settings
   devices/<name>/             per-device data (.par) and the parameters written at runtime
 ```
+
+**As built (0.2.1):** the bus is by default the master's own `comm.ethercat.master/config/ethercatmaster/ethercat.xml`
++ `.ini` in the active configuration (user's decision 2026-12-11: that is where I/O Engineering downloads go).
+Downloads through `admin/fieldbus_config` (in init) and page uploads are written there; the next op rebuilds the bus.
 
 ## 7. Physics (0.3, inside soe-servo)
 
@@ -438,6 +443,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.1.3 (optional) | 0.1.2 fixes: diagnostic prefix 0xC00A, actual velocity from position change, torque 0 |
 | spike | §10 |
 | 0.2.0 | core from the ENI (regression tests against the recordings), WebAssembly host, soe-servo in Rust (0.1.2 behaviour), page: bus + device + modules + bus file, storage, permissions |
+| 0.2.1 | ENI download like the master (state machine, fieldbus_config in init, checksum, restart at op); default bus = master's ethercat.xml in the active configuration |
 | 0.2.x | io-coupler (XB-EC-12 + XI), parameters saved as .par |
 | 0.3.0 | physics in soe-servo |
 | later | cia402; module-to-module data; SIP endpoint for DRIVE Connect / DRIVE Engineering (§12) |
