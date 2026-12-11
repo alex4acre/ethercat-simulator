@@ -11,6 +11,8 @@ app/data/master.jsonl (made by tools/make_recording.py from a read-only recordin
   {"kind": "coe-odlist", "pos", "list", "response"}     CoE object list ("all" / "startupParam")
   {"kind": "coe-object", "pos", "index", "response"}    CoE object description
   {"kind": "coe-entry", "pos", "index", "sub", "desc", "value"}  entry description response, value bytes
+  {"kind": "call", "call", "pos", "response" | "error"}  a device call with an address (e.g. device_access/slave_status)
+                                                        and the master's answer or its error text
 """
 
 import base64
@@ -27,6 +29,7 @@ class Recording:
         self.coe_lists = {}       # (pos, listType) -> response
         self.coe_objects = {}     # (pos, index) -> response
         self.coe_entries = {}     # (pos, index, sub) -> {"desc": response|None, "value": bytes|None}
+        self.calls = {}           # (call, pos) -> {"response": ...} or {"error": text}
         with open(path, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
@@ -50,6 +53,8 @@ class Recording:
             self.coe_lists[(r["pos"], r["list"])] = r["response"]
         elif k == "coe-object":
             self.coe_objects[(r["pos"], r["index"])] = r["response"]
+        elif k == "call":
+            self.calls[(r["call"], r["pos"])] = r
         elif k == "coe-entry":
             self.coe_entries[(r["pos"], r["index"], r["sub"])] = {
                 "desc": r.get("desc"), "value": None if r.get("value") is None else bytes(r["value"])}

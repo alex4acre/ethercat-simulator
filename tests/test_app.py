@@ -62,6 +62,20 @@ class SimTest(unittest.TestCase):
         self.assertEqual(a.value["response"]["ethercatAddr"], 1003)
         self.assertEqual(autoinc_pos({"addressType": "fixed", "address": 1002}, REC.slaves), 1)
 
+    def test_device_calls_as_motion_sends_them(self):
+        fp = lambda a: {"request": {"addressType": "fixedphysical", "address": a}}
+        a = self.sim.read(MASTER + "device_access/slave_status", fp(1001))
+        self.assertEqual((a.result, a.value), ("OK", {"response": {"status": 0}}))
+        a = self.sim.read(MASTER + "device_access/slave_config_info", fp(1002))
+        self.assertEqual(a.value["response"]["ethercatAddr"], 1002)
+        a = self.sim.read(MASTER + "device_access/eoe/config_info", fp(1002))
+        self.assertEqual(a.result, "FAILED")
+        self.assertIn("Protocol not supported", a.note)
+        self.assertEqual(self.sim.read(MASTER + "device_access/slave_status", fp(1009)).result, "FAILED")
+        req = soe_req(76)
+        req["request"].update(addressType="fixedphysical", address=1001)
+        self.assertEqual(self.sim.read(SOE, req).value["response"]["data"], [0x41, 0])
+
     def test_writes_are_stored(self):
         p = MASTER + "admin/fieldbus_status/master_state"
         self.assertEqual(self.sim.write(p, {"request": {"newState": "init"}}).result, "OK")

@@ -108,6 +108,10 @@ def main():
         info = bus.read_args(MASTER + "device_access/slave_online_info", {"request": {
             "addressType": "autoincrement", "address": 0}})
         check(info.get("response", {}).get("ethercatAddr") == 1001, "slave_online_info of position 0 -> 1001")
+        st1 = bus.read_args(MASTER + "device_access/slave_status", {"request": {"addressType": "fixedphysical", "address": 1001}})
+        check(st1 == {"response": {"status": 0}}, f"slave_status of 1001 as MOTION asks -> {st1}")
+        ci = bus.read_args(MASTER + "device_access/slave_config_info", {"request": {"addressType": "fixedphysical", "address": 1001}})
+        check(ci.get("response", {}).get("slaveName") == "ctrlX_DRIVE_XCS2_F_H_SoE_", "slave_config_info of 1001 -> XCS2")
         try:
             bus.read_args(MASTER + "device_access/soe/parameter", {"request": {
                 "addressType": "autoincrement", "address": 0xFFFF, "driveNumber": 0, "elementFlags": "value",

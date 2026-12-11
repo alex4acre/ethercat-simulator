@@ -54,7 +54,7 @@ def autoinc_pos(request: dict, slaves: dict):
         return None
     if t == "autoincrement":
         return (-a) & 0xFFFF
-    if t in ("fixed", "configured", "ethercat", "station"):
+    if t in ("fixedphysical", "fixed", "configured", "ethercat", "station"):
         for pos, info in slaves.items():
             if info.get("ethercatAddr") == a:
                 return pos
@@ -206,10 +206,17 @@ class Sim:
         if not isinstance(req, dict):
             return None
         pos = autoinc_pos(req, self.rec.slaves)
-        if sub in ("device_access/slave_online_info", "device_access/soe/parameter") or sub.startswith("device_access/coe/"):
+        if (sub in ("device_access/slave_online_info", "device_access/soe/parameter") or sub.startswith("device_access/coe/")
+                or any(c == sub for c, _ in self.rec.calls)):
             if pos is None or pos not in self.rec.slaves:
                 return Answer("FAILED", note="no device at this address (Ecat: Device not found)")
         t = self.rec.ref(path, "readType")
+        if (sub, pos) in self.rec.calls and sub != "device_access/slave_online_info":
+            c = self.rec.calls[(sub, pos)]
+            if "error" in c:
+                return Answer("FAILED", note=f"position {pos}: {c['error']} (as the real master answered)")
+            return Answer("OK", "json", {"response": c["response"]}, t or c.get("type", ""),
+                          note=f"position {pos}: {_short(c['response'], 200)}")
         if sub == "device_access/slave_online_info":
             return Answer("OK", "json", {"response": self.rec.slaves[pos]}, t, note=f"online info of position {pos}")
         if sub == "device_access/soe/parameter":
