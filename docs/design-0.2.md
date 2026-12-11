@@ -1,6 +1,7 @@
 # ecat-sim 0.2: EtherCAT core + WebAssembly device modules
 
-Status: **draft for review**, 2026-12-11. Nothing here is built yet.
+Status: **agreed 2026-12-11** (user: "lets do it"); updated the same day with the spike results (§10) and the
+user's point: compile and create everything before OP. Nothing of 0.2 itself is built yet.
 
 ## 1. Goal
 
@@ -133,7 +134,22 @@ The error texts are the real master's, so clients react as they would on a real 
   The rest of the bus keeps running. The page shows the reason and offers **Restart device**. How MOTION reacts to
   a device dropping off is to be observed on .22.
 
-### 3.6 The cycle
+### 3.6 Before OP: compile, load, create (nothing of this in the cycle)
+
+Compiling a module takes about 1.2 s on the X3 (spike, §10). So the core does all of it before the bus runs:
+
+| When | What | X3 cost (spike) |
+| --- | --- | --- |
+| module upload, app start | compile `module.wasm` once, store the machine code next to it in the app data (`module.cwasm`, keyed by module version + wasmtime version + CPU) | ~1.2 s per module |
+| INIT (bus file loaded) | load the stored machine code | < 1 ms per module |
+| INIT → PREOP | create one instance per device, `init` with its data and settings, allocate its buffers, prepare the cycle call | ~2.5 ms per device |
+| PREOP → SAFEOP → OP | `transition` (the ENI's InitCmds), then the cycle starts | |
+| OP | only `cycle` calls; nothing is compiled, created or allocated | see §3.7 |
+
+A wasmtime upgrade or a different CPU invalidates the stored machine code. It is then compiled again at app start,
+never during OP.
+
+### 3.7 The cycle
 
 Every cycle (default: the ENI cycle time, 4 ms on .22):
 1. Read the output area (what MOTION and the PLC wrote).
@@ -141,8 +157,15 @@ Every cycle (default: the ENI cycle time, 4 ms on .22):
    range from the ENI).
 3. Write the input area.
 
-0.1.2 runs this loop in Python with about 1 ms of work per cycle. 0.2 adds one WebAssembly call per device. The
-spike (§10) measures whether 10 devices fit into 4 ms on the X3.
+**Step 2 runs in C, not Python** (`native/cycle.c` from the spike, compiled for the target in the snap build).
+Python makes one call per cycle. The C loop, per device:
+- copies the device's outputs into the module;
+- sets its step budget;
+- calls `cycle` through wasmtime's C library;
+- copies the inputs back.
+
+A trap marks only that device failed. With the Python loop, wasmtime-py's glue cost 125–155 µs per device on the
+X3, which limited a 4 ms cycle to about 10–15 devices.
 
 ## 4. Device modules
 
@@ -220,7 +243,7 @@ pass JSON, because they are rare and easy to debug.
 | Limit | Value | On violation |
 | --- | --- | --- |
 | Memory per instance | 32 MB | instance trap → device failed |
-| Steps per `cycle` | wasmtime "fuel", sized so one cycle ≤ ~0.5 ms on the X3 (spike sets the number) | device failed |
+| Steps per `cycle` | wasmtime "fuel", 10 000 steps for the spike's test module (200 000 steps took 12.5 ms on the X3); per module from `module.json` (`cycle_steps`), capped by the core | device failed |
 | Steps per `mailbox` / `init` / `state` | generous (≈ 50 ms) | call answers an error; repeated → failed |
 | Imports | `log`, `now_us` only | a module needing anything else does not load |
 
@@ -352,7 +375,20 @@ correctness, not about the controller's safety.
 
 ## 10. Spike before 0.2 (step 2)
 
-A small arm64 snap on .22 answers four questions:
+**Results, round 1** (wasm-spike 0.1.0 on the X3 at .22, 2026-12-11: 4 × Cortex-A53, Python 3.12,
+wasmtime 51.0.0):
+- wasmtime runs in the snap; it is bundled from the arm64 wheel, adding 22 MB to the snap.
+- Sandbox: the endless loop was stopped, growth past 32 MB was refused, and the module still answered after the
+  trap.
+- Compiling the test module took 1.18 s, which led to §3.6. Creating one instance took 2.3–2.8 ms.
+- The Python loop cost 125–155 µs per device: 10 devices took 1.6 ms (p99 3.8 ms), and 30 devices (4.1 ms) don't
+  fit. Round 2 therefore adds the native loop.
+
+**Round 2** (wasm-spike 0.2.0) measures the native loop next to the Python loop, the precompiled loading, and a
+runaway device among healthy ones. On the VM the native loop took 4–10 µs per device against 30–45 µs, and
+precompiled loading took 0.2 ms against 12 ms compiling. **X3 numbers: pending.**
+
+The spike answers four questions on the X3:
 1. Does `wasmtime` (Python package, arm64 wheel) run inside the snap under ctrlX confinement, and how big is it?
 2. What does one `cycle` call cost on the X3, measured with 1, 10 and 30 instances at 4 ms?
 3. Do fuel limits and traps work as described (an endless loop marks the device failed, the cycle keeps time)?
