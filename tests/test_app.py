@@ -365,7 +365,7 @@ class BusWebTest(WebTest):
         self.assertEqual(s, 200)
         self.assertTrue(b["bus"]["source"].startswith("built-in"), b["bus"]["source"])
         dev = b["modules"]["devices"][0]
-        self.assertEqual((dev["module"], dev["status"]), ("soe-servo 1.0.0", "running"))
+        self.assertEqual((dev["module"], dev["status"]), ("soe-servo 1.1.0", "running"))
         self.assertEqual(dev["data"], {"par": "par.par"})
 
         s, d = self.call("PATCH", "/devices/ctrlX_DRIVE_XCS2_F_H_SoE_", {"settings": {"command_ms": 20}})
@@ -378,9 +378,9 @@ class BusWebTest(WebTest):
         s, d = self.raw("PUT", "/devices/ctrlX_DRIVE_XCS2_F_H_SoE_/data/par?file=x.txt", b"nope")
         self.assertEqual(s, 400)
 
-        with open(os.path.join(ROOT, "app", "data", "modules", "soe-servo-1.0.0.ecsm"), "rb") as f:
+        with open(os.path.join(ROOT, "app", "data", "modules", "soe-servo-1.1.0.ecsm"), "rb") as f:
             s, d = self.raw("PUT", "/modules", f.read())
-        self.assertEqual((s, d), (200, {"name": "soe-servo", "version": "1.0.0"}))
+        self.assertEqual((s, d), (200, {"name": "soe-servo", "version": "1.1.0"}))
         s, d = self.raw("PUT", "/modules", b"not a zip")
         self.assertEqual(s, 400)
 

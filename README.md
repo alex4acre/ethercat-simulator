@@ -34,6 +34,15 @@ download to it as to the real master.
 them: an ENI uploaded with 0.2.0 (`ecat-sim/bus/eni.xml`), then the built-in bus (`app/data/default-eni.*`, the X3 .22
 XCS2). "Built-in bus" forces the built-in one; "Configured bus" goes back.
 
+**After 0.2.1 (not released yet): DRIVE Connect can see the simulated SoE drives.** soe-servo 1.1.0 speaks S/IP, the
+protocol DRIVE Connect uses for real drives (TCP 35021). Each device gets its own address on the ctrlX's loopback
+(position 0 = `127.0.1.1`), so it isn't reachable from the network: S/IP has no login. Reads and writes work on the
+drive's parameters, and S-0-0051, S-0-0135 and the other values DRIVE Connect polls are live. The device's Details show the
+address and a connection file for DRIVE Connect (Download). ecat-sim doesn't write into DRIVE Connect's folder.
+Put the file there only while the simulator runs: an entry nobody answers blocked DRIVE Connect's drive list for about
+8 minutes (seen 2026-12-11), real drives included. Not tested on a ctrlX yet; the protocol was, with
+`tools/sip_probe.py` on a VM.
+
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
 the EtherCAT master app is NOT installed.
 
@@ -68,6 +77,7 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `app/soe_drive.py` | the 0.1.2 SoE drive in Python (fallback when wasmtime is missing) |
 | `app/eni.py`, `app/master.py`, `app/fbs.py` | ENI/ini parser; the master's layout, configuration and online info from it; flatbuffer builders |
 | `app/wasmhost.py`, `app/devices.py` | WebAssembly host (packages, compile cache, instances, cycle loop); devices and their modules |
+| `app/devnet.py`, `tools/sip_probe.py` | TCP ports for the modules, one address per device; stand-alone S/IP probe (a drive for DRIVE Connect from a VM) |
 | `native/cycle.c` | the native cycle loop (`app/_cycle.so`) |
 | `modules/` | `sdk/ecsm.rs` (module helper, no crates), `soe-servo/`, `build.sh` (compiles in the 24.04 container with rustc-1.97, zips to `app/data/modules`) |
 | `app/data/` | built-in bus (`default-eni.*`), modules, default device files (XCS2 .par) |

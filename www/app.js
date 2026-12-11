@@ -62,6 +62,13 @@ function pickFiles(accept, multiple) {
     inp.click();
   });
 }
+function saveText(name, content) {
+  const a = h("a", { href: URL.createObjectURL(new Blob([content], { type: "application/json" })), download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
 const b64 = (file) => new Promise((resolve, reject) => {
   const r = new FileReader();
   r.onload = () => resolve(String(r.result).split(",", 2)[1] || "");
@@ -187,9 +194,23 @@ async function drawDevice() {
     ["Module", dev.module || "none", dev.error || STATUS_HINT[dev.status] || dev.status],
     ...settings, ...data,
   ]));
+  if (dev.net && dev.net.length) {
+    parts.push(h("h4", { title: "TCP ports ecat-sim opened for this device; its module answers on them" }, "Network"),
+      UI.settings(dev.net.map((p) => [`${p.address}:${p.port}`,
+        h("span", { class: p.status === "listening" ? null : "bad" }, p.status + (p.connections ? `, ${p.connections} connected` : "")),
+        "The device's own address, reachable only for apps on this ctrlX"])));
+  }
   let state = null;
   if (dev.status === "running") {
     try { state = await api("GET", `/devices/${dev.position}/state`); } catch (e) { state = { error: e.message }; }
+  }
+  if (state && Array.isArray(state.files)) {
+    for (const f of state.files) {
+      parts.push(h("h4", { title: f.note }, f.title), UI.settings([[f.name,
+        button("Download", `Save ${f.name}`, "download", () => saveText(f.name, f.text)), f.note]]),
+        h("pre", { class: "ui-wrap" }, f.text));
+    }
+    delete state.files;
   }
   if (state && typeof state === "object") {
     parts.push(h("h4", { title: "What the module reports about its device" }, "Module state"),

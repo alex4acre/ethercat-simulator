@@ -1,16 +1,19 @@
 {
   "name": "soe-servo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "abi": 1,
   "title": "SoE ServoDrive (ctrlX DRIVE, IndraDrive)",
   "matches": [{"vendorId": 36, "protocols": ["SoE"]}],
   "mailbox": ["SoE"],
+  "tcp": [35021],
   "cycle_steps": 20000,
   "data": [{"key": "par", "title": "Parameter file", "types": [".par"], "per": "device", "required": true}],
   "settings": [
     {"key": "physics", "title": "Physics", "type": "bool", "default": false,
      "note": "Off: actual position = command position. On: load model (0.3, not yet)."},
     {"key": "command_ms", "title": "Command execution time", "type": "float", "unit": "ms", "default": 100,
-     "note": "How long a procedure command (e.g. S-0-0099) stays in process before it reports executed."}
+     "note": "How long a procedure command (e.g. S-0-0099) stays in process before it reports executed."},
+    {"key": "serial", "title": "Serial number", "type": "text", "default": "",
+     "note": "The drive's name in DRIVE Connect is its type and this number. Empty: made from the EtherCAT address. Two drives must not have the same one."}
   ]
 }

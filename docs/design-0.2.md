@@ -27,8 +27,8 @@ real limits, later with simple physics, before hardware exists.
 
 **Out of scope for 0.2:**
 - the EtherCAT wire (frames, timing, real devices);
-- EoE / SIP, i.e. DRIVE Connect and DRIVE Engineering talking to a simulated drive. That needs a SIP endpoint
-  later, see §12;
+- S/IP, i.e. DRIVE Connect and DRIVE Engineering talking to a simulated drive (added after 0.2.1,
+  see §4.3 and §12);
 - several masters (instances).
 
 ## 2. Overview
@@ -232,7 +232,7 @@ them.
 - `log(level, ptr, len)`: into the access log;
 - `now_us() -> i64`: monotonic time.
 
-There is no WASI: no files, no network, no clock beyond `now_us`, no randomness, no environment. A module can only
+There is no WASI: no files, no network (but see "Network ports" below), no clock beyond `now_us`, no randomness, no environment. A module can only
 change its own device's inputs and its own answers.
 
 **As built (0.2.0, `modules/sdk/ecsm.rs`):**
@@ -249,6 +249,16 @@ change its own device's inputs and its own answers.
   (soe-servo: 20 000), capped at 200 000.
 - An import call costs a trip into Python (about 30 µs). soe-servo calls `now_us` only while a command runs.
 - The compiled machine code is cached in the snap's common folder (`compiled/`), not in the configuration.
+
+**Network ports (after 0.2.1; optional, ABI still 1):** the core opens TCP ports for a module and passes raw bytes. It
+doesn't know the protocol (user's decision: "the module, not the sim itself").
+- `module.json`: `"tcp": [35021]`, up to 4 ports, 1024..65535. With ports, the module must export all three:
+  `net_open(conn) -> i32` (0 = accept), `net_data(conn, ptr, len) -> i64` (bytes to send back, pointer << 32 | length) and
+  `net_close(conn)`. TCP is a stream: a request can arrive in pieces, so the module collects them.
+- Address per device: `127.0.<1 + pos / 250>.<1 + pos % 250>`, given to the module as `"ip"` in `init`. Loopback only.
+- At most 8 connections per port. Module calls run under the simulator's lock, with the mailbox step budget.
+- `state()` may return `"files": [{"name", "title", "note", "text"}]`: the page offers them as downloads.
+- The sandbox is unchanged: a module only sees bytes from connections to its own device and can't open any itself.
 
 The process data passes as raw bytes, the device's own slice laid out by the ENI. Mailbox calls and `init`/`state`
 pass JSON, because they are rare and easy to debug.
@@ -446,15 +456,19 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.2.1 | ENI download like the master (state machine, fieldbus_config in init, checksum, restart at op); default bus = master's ethercat.xml in the active configuration |
 | 0.2.x | io-coupler (XB-EC-12 + XI), parameters saved as .par |
 | 0.3.0 | physics in soe-servo |
-| later | cia402; module-to-module data; SIP endpoint for DRIVE Connect / DRIVE Engineering (§12) |
+| next build | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
+| later | cia402; module-to-module data |
 
 ## 12. Open points
 
-1. **SIP for DRIVE Connect and DRIVE Engineering.** Both reach drives with SIP (TCP 35021), not through the
-   Data Layer. A module would need a network endpoint. That breaks the "no network" sandbox rule, so the core
-   would own the socket and pass SIP requests to the module as mailbox calls. Before deciding:
-   - a Wireshark capture of DRIVE Engineering ↔ the real XCS2;
-   - find out whether DRIVE Connect accepts a manually added address on the core.
+1. **S/IP for DRIVE Connect: built, not tested on a ctrlX yet.** Measured on .22 (2026-12-11) with `tools/sip_probe.py` on
+   a VM: DRIVE Connect accepts a drive from an extra connections file, reads it and writes to it, and it dials addresses
+   on the ctrlX itself. Open: the same with the app on the ctrlX at 127.0.1.1. DRIVE Engineering itself is not tested.
+   How S/IP differs from SoE (read from the real XCS2, `modules/soe-servo/src/sip.rs`, `tests/test_sip.py`):
+   - lists and texts have no 4 byte length header;
+   - IDNs are 4 bytes, so the attribute's length code and the maximum length change with them;
+   - minimum and maximum are 8 bytes, filled up with 0;
+   - names and units are UTF-8 (SoE: the .par's own character set).
 2. **MOTION's reaction to a failed device** (§3.5): observe it on .22.
 3. **The status word bit 0 toggle** of the real XCS2 (0x8800/0x8801) is not understood. MOTION didn't need it in
    0.1.2.

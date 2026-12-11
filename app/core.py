@@ -74,6 +74,8 @@ class Core:
                   app_log=self.log, cache_dir=self.cache_dir)
         sim.on_download = self._downloaded
         sim.on_restart = lambda: threading.Thread(target=self._restart_later, name="bus-restart", daemon=True).start()
+        if sim.devices:
+            sim.devices.listen(sim.lock)
         return sim
 
     def _downloaded(self, eni: bytes, ini: bytes) -> str:
@@ -319,8 +321,11 @@ class Core:
                 t = known[k].get("type")
                 if t == "bool" and not isinstance(v, bool) or t in ("float", "int") and (isinstance(v, bool) or not isinstance(v, (int, float))):
                     raise ValueError(f"{k}: a {t} is expected")
+                if t == "text" and (not isinstance(v, str) or len(v) > 200):
+                    raise ValueError(f"{k}: a text of up to 200 characters is expected")
             if run.inst and run.status == "running" and not restart:
-                run.inst.settings(new)                     # the module may refuse (ModuleError -> 400)
+                with self.sim.lock:                        # not while the bus cycle runs the same module
+                    run.inst.settings(new)                 # the module may refuse (ModuleError -> 400)
             run.settings.update(new)
             entry.setdefault("settings", {}).update(new)
         _write(os.path.join(self.data_dir, "devices.json"), json.dumps(cfg, indent=1).encode())
@@ -353,7 +358,8 @@ class Core:
     def device_state(self, pos: int):
         if not self.sim.devices:
             raise KeyError("no device modules")
-        return self.sim.devices.device_state(pos)
+        with self.sim.lock:                # not while the bus cycle runs the same module
+            return self.sim.devices.device_state(pos)
 
     def bus_state(self) -> dict:
         m = self.sim.master

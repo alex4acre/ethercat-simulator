@@ -5,6 +5,7 @@
 For each ENI device: the module that fits it best (or the one assigned on the page), its settings and data files,
 one module instance - all made before the bus goes to OP. Then:
   cycle()                          every bus cycle: all devices in one native call (app/wasmhost.py CycleLoop)
+  listen(lock)                     opens the TCP ports the modules declare (app/devnet.py)
   mailbox(pos, protocol, op, req)  an SoE/CoE call for a device -> {"response": ...} / {"error": ...} / None (no
                                    module for this protocol: the caller answers it the old way)
 
@@ -19,7 +20,7 @@ import glob
 import json
 import os
 
-from app import wasmhost
+from app import devnet, wasmhost
 
 STATES = {"INIT": 1, "PREOP": 2, "SAFEOP": 4, "OP": 8}
 
@@ -36,13 +37,15 @@ class DeviceRun:
         self.status = "no module"     # "running" | "failed" | "no module" | "not started"
         self.error = ""
         self.log = []                 # the module's log lines (last 200)
+        self.net = []                 # devnet.Port: the TCP ports the core opened for the module
 
     def info(self) -> dict:
         d = self.device
         return {"position": d.position, "address": d.phys_addr, "name": d.name, "identity": d.identity,
                 "protocols": d.protocols, "module": f"{self.pkg.name} {self.pkg.version}" if self.pkg else "",
                 "status": self.status, "error": self.error, "settings": self.settings,
-                "data": {k: os.path.basename(p) for k, p in self.data_files.items()}, "log": self.log[-20:]}
+                "data": {k: os.path.basename(p) for k, p in self.data_files.items()}, "net": [p.info() for p in self.net],
+                "log": self.log[-20:]}
 
 
 class DeviceSet:
@@ -163,7 +166,8 @@ class DeviceSet:
                 data[key] = base64.b64encode(f.read()).decode()
         return {"name": d.name, "position": d.position, "address": d.phys_addr, "identity": d.identity,
                 "protocols": d.protocols, "outputs": rel("out", out_bit0), "inputs": rel("in", in_bit0),
-                "settings": run.settings, "data": data, "cycle_us": self.bus.cycle_us}
+                "settings": run.settings, "data": data, "cycle_us": self.bus.cycle_us,
+                "ip": devnet.device_ip(d.position) if run.pkg.ports else ""}
 
     def _start(self):
         loop_devices = []
@@ -195,6 +199,12 @@ class DeviceSet:
         if loop_devices:
             self.loop = wasmhost.CycleLoop(self.host, loop_devices, self.images["output"], self.images["input"],
                                            self.bus.cycle_us)
+
+    def listen(self, lock, address=devnet.device_ip):
+        """Open the TCP ports of the running devices; lock = the simulator's, held around every module call."""
+        for run in self.runs:
+            if run.status == "running" and not run.net:
+                run.net = [devnet.Port(run, address(run.device.position), p, lock, self.log) for p in run.pkg.ports]
 
     # --- running --------------------------------------------------------------------------------------------
 
@@ -265,6 +275,9 @@ class DeviceSet:
             return {"error": str(e)}
 
     def close(self):
+        for run in self.runs:
+            for p in run.net:
+                p.close()
         if self.loop:
             self.loop.close()
             self.loop = None

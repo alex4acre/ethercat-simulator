@@ -17,6 +17,10 @@
 //   mailbox(ptr, len) -> ptr << 32 | len                JSON request -> JSON answer (valid until the next call)
 //   settings(ptr, len) -> 0 | error code                JSON object of changed settings
 //   state() -> ptr << 32 | len                          JSON for the page
+// Optional, for modules whose module.json has "tcp": [ports] (the core opens the sockets, the module gets bytes):
+//   net_open(conn) -> 0 | error code                    a client connected (conn = a number for this connection)
+//   net_data(conn, ptr, len) -> ptr << 32 | len         bytes received -> bytes to send (a stream: any split)
+//   net_close(conn) -> 0                                the connection is gone
 // The imports (the only ones a module gets): env.log(level, ptr, len), env.now_us() -> i64.
 
 #![allow(dead_code)]
@@ -409,6 +413,8 @@ pub struct Config {
     pub settings: Json,
     pub data: BTreeMap<String, Vec<u8>>,
     pub cycle_us: i64,
+    /// The device's own IP address on this core (where the core opens the ports of module.json "tcp"); "" = none.
+    pub ip: String,
 }
 
 fn vars(j: &Json) -> Vec<Var> {
@@ -442,6 +448,7 @@ impl Config {
             settings: json.get("settings").clone(),
             data,
             cycle_us: json.get("cycle_us").as_i64().unwrap_or(4000),
+            ip: json.get("ip").as_str().unwrap_or("").to_string(),
             json,
         }
     }
@@ -470,6 +477,14 @@ pub trait Device: Sized {
     fn state(&self) -> Json {
         Json::Null
     }
+    /// TCP (module.json "tcp"): a connection opened / bytes received -> bytes to send / closed.
+    fn net_open(&mut self, _conn: i32) -> Result<(), String> {
+        Ok(())
+    }
+    fn net_data(&mut self, _conn: i32, _data: &[u8]) -> Vec<u8> {
+        Vec::new()
+    }
+    fn net_close(&mut self, _conn: i32) {}
 }
 
 pub fn error(text: &str) -> Json {
@@ -483,9 +498,14 @@ pub static mut OUT: Vec<u8> = Vec::new();
 
 #[doc(hidden)]
 pub fn packed(text: String) -> i64 {
+    packed_bytes(text.into_bytes())
+}
+
+#[doc(hidden)]
+pub fn packed_bytes(bytes: Vec<u8>) -> i64 {
     unsafe {
         let out = &mut *std::ptr::addr_of_mut!(OUT);
-        *out = text.into_bytes();
+        *out = bytes;
         ((out.as_ptr() as i64) << 32) | out.len() as i64
     }
 }
@@ -604,6 +624,36 @@ macro_rules! export_device {
                 None => ecsm::Json::Null,
             };
             ecsm::packed(j.dump())
+        }
+
+        #[no_mangle]
+        pub extern "C" fn net_open(conn: i32) -> i32 {
+            match device() {
+                Some(d) => match ecsm::Device::net_open(d, conn) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        ecsm::log(ecsm::WARN, &e);
+                        1
+                    }
+                },
+                None => 3,
+            }
+        }
+
+        #[no_mangle]
+        pub extern "C" fn net_data(conn: i32, ptr: i32, len: i32) -> i64 {
+            ecsm::packed_bytes(match device() {
+                Some(d) => ecsm::Device::net_data(d, conn, ecsm::arg(ptr, len)),
+                None => Vec::new(),
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn net_close(conn: i32) -> i32 {
+            if let Some(d) = device() {
+                ecsm::Device::net_close(d, conn);
+            }
+            0
         }
     };
 }

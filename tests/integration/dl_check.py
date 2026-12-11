@@ -243,6 +243,18 @@ def main():
                      "driveNumber": 0, "elementFlags": "value", "idn": 0x8000 | 2251, "maxLength": 1024}})
         last = [e for e in core.sim.log_since(0, 100000) if e["op"] == "read" and "soe" in e["path"]][-1]
         check("(module)" in last.get("answer", ""), f"SoE read answered by the module: {last.get('answer', '')[:60]}")
+        # the same drive over S/IP, on its own address (DRIVE Connect's way): live values while the cycle runs
+        from tests.test_sip import Client, s
+        net = core.sim.devices.runs[0].info()["net"]
+        check(net and net[0]["status"] == "listening", f"S/IP port: {net}")
+        sip = Client((net[0]["address"], net[0]["port"]))
+        kind, _, messages = sip.connect()
+        check(kind == 64 and 71 in messages, f"S/IP connect, messages {messages}")
+        act51 = int.from_bytes(sip.data(s(51))[1], "little", signed=True)
+        sw135 = int.from_bytes(sip.data(s(135))[1], "little")
+        check(act51 == 123456 and sw135 & 0xC008 == 0xC008, f"S/IP: S-0-0051 {act51}, S-0-0135 {sw135:#06x} (live)")
+        check(sip.everything(s(1))["unit"] == "µs", "S/IP: unit as UTF-8")
+        sip.close()
         check(st["cycles"] > 50 and not st["rt_error"], f"realtime cycles {st['cycles']}, error: {st['rt_error']!r}")
 
         # an ENI download as I/O Engineering / io-config do it, through the Data Layer

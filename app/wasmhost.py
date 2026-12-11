@@ -21,12 +21,15 @@ import platform
 import time
 import zipfile
 
+from app import devnet
+
 MEMORY_LIMIT = 32 * 1024 * 1024
 CALL_FUEL = 50_000_000          # mailbox / settings / state: generous (~50 ms)
 INIT_FUEL = 2_000_000_000       # init (once, before OP): parses data files
 CYCLE_FUEL_DEFAULT = 20_000     # per cycle call, unless module.json says cycle_steps (capped)
 CYCLE_FUEL_MAX = 200_000        # 200 000 steps took 12.5 ms on the X3 (spike)
 NATIVE_LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cycle.so")
+NET_EXPORTS = ("net_open", "net_data", "net_close")     # needed with "tcp" in module.json (app/devnet.py)
 EXPORTS = ("memory", "alloc", "abi_version", "init", "transition", "cycle", "mailbox", "settings", "state")
 
 
@@ -70,6 +73,10 @@ class Package:
                 raise ModuleError(f"{os.path.basename(path)}: module.json has no {key!r}")
         if m["abi"] != 1:
             raise ModuleError(f"{m['name']}: ABI {m['abi']}, this ecat-sim knows ABI 1")
+        try:
+            self.ports = devnet.ports(m)
+        except ValueError as e:
+            raise ModuleError(f"{m['name']}: {e}") from e
         self.name, self.version = m["name"], m["version"]
         self.sha = hashlib.sha256(self.wasm).hexdigest()
 
@@ -143,7 +150,7 @@ class Host:
             except OSError:
                 pass
         names = {e.name for e in module.exports}
-        missing = [n for n in EXPORTS if n not in names]
+        missing = [n for n in EXPORTS + (NET_EXPORTS if pkg.ports else ()) if n not in names]
         if missing:
             raise ModuleError(f"{pkg.name}: exports missing: {', '.join(missing)}")
         bad = [f"{i.module}.{i.name}" for i in module.imports if (i.module, i.name) not in (("env", "log"), ("env", "now_us"))]
@@ -204,8 +211,9 @@ class Instance:
         ex = self.inst.exports(self.store)
         self.mem = ex["memory"]
         self.f = {k: ex[k] for k in EXPORTS if k != "memory"}
-        if "free" in ex:
-            self.f["free"] = ex["free"]          # optional
+        for name in ("free",) + NET_EXPORTS:
+            if name in ex:
+                self.f[name] = ex[name]          # optional
         self.out_ptr = self.in_ptr = 0
         self.out_len = self.in_len = 0
         self.failed = ""              # why the device stopped (set by the cycle loop)
@@ -274,6 +282,21 @@ class Instance:
             self._free(p, len(b))
         if r != 0:
             raise ModuleError(f"{self.pkg.name}: settings refused ({r}); see the module's log")
+
+    def net_open(self, conn: int):
+        r = self.call("net_open", conn)
+        if r != 0:
+            raise ModuleError(f"{self.pkg.name}: connection refused ({r})")
+
+    def net_data(self, conn: int, data: bytes) -> bytes:
+        p = self._put(data)
+        try:
+            return self._packed(self.call("net_data", conn, p, len(data)))
+        finally:
+            self._free(p, len(data))
+
+    def net_close(self, conn: int):
+        self.call("net_close", conn)
 
     def state(self):
         return json.loads(self._packed(self.call("state")) or b"null")

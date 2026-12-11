@@ -12,10 +12,13 @@
 //     command values; bits 12/11 (class 2/3) kept as they were at start
 //   physics off: actual position = command position while following, actual velocity = commanded velocity,
 //     torque 0; diagnostic number A0012 (Ab) / A0010 (halt) / A0102 (position control), coded 0xC00A....
+//   live parameters: what the last cycle used and produced answers instead of the .par value (Servo::live)
+//   S/IP (TCP 35021, sip.rs): the drive's own network access, as DRIVE Connect uses it over EoE
 
 #[path = "../../sdk/ecsm.rs"]
 #[macro_use]
 mod ecsm;
+mod sip;
 
 use ecsm::{Config, Device, Json, Var};
 use std::collections::BTreeMap;
@@ -52,9 +55,25 @@ struct Servo {
     diag: Option<Var>,
     first_cycle: bool,
     kept_bits: i64,
-    last: Json,
+    live: Live,
+    plate: sip::Plate,
+    sip: sip::Server,
     cycles: u64,
     errors: Vec<String>,
+}
+
+/// What the last cycle used and produced (None: not in the process data, or no cycle yet).
+#[derive(Default, Clone)]
+struct Live {
+    cw: Option<i64>,
+    sw: Option<i64>,
+    pos_cmd: Option<i64>,
+    pos_act: Option<i64>,
+    vel_cmd: Option<i64>,
+    vel_act: Option<i64>,
+    torque: Option<i64>,
+    diag: Option<i64>,
+    following: bool,
 }
 
 // --- .par ("SERCOS-ASCII") ------------------------------------------------------------------------------------
@@ -257,6 +276,12 @@ fn parse_par(bytes: &[u8]) -> (BTreeMap<u32, Param>, Vec<String>) {
 
 // --- the device -------------------------------------------------------------------------------------------
 
+const TEXTS: [(i64, &str); 3] = [
+    (0xC00A_0010, "A0010 Drive HALT"),
+    (0xC00A_0012, "A0012 Control and power sections ready for operation"),
+    (0xC00A_0102, "A0102 Position mode, encoder 1"),
+];
+
 fn diag(code: u32) -> i64 {
     (0xC00A_0000u32 | code) as i64
 }
@@ -264,6 +289,56 @@ fn diag(code: u32) -> i64 {
 impl Servo {
     fn is_command(&self, idn: u32) -> bool {
         self.params.get(&idn).map_or(false, |p| p.attribute & COMMAND_BIT != 0)
+    }
+
+    /// The parameter's value now: live from the last cycle where the process data has it, else as stored.
+    fn value(&self, idn: u32) -> Option<Vec<u8>> {
+        let stored = self.params.get(&idn)?.value.as_ref()?;
+        let l = &self.live;
+        let v = match idn {
+            134 => l.cw,
+            135 => l.sw,
+            47 => l.pos_cmd,
+            51 | 386 => l.pos_act,
+            36 => l.vel_cmd,
+            40 | 535 => l.vel_act,
+            84 => l.torque,
+            390 => l.diag,
+            189 => match (l.following, l.pos_cmd, l.pos_act) {
+                (true, Some(c), Some(a)) => Some(c.wrapping_sub(a)),
+                (_, _, Some(_)) => Some(0),
+                _ => None,
+            },
+            95 => {
+                return Some(match TEXTS.iter().find(|(n, _)| Some(*n) == l.diag) {
+                    Some((_, t)) => {
+                        let mut out = int_bytes(t.len() as i64, 2);
+                        out.extend_from_slice(stored.get(2..4).unwrap_or(&[100, 0])); // the maximum length stays
+                        out.extend_from_slice(t.as_bytes());
+                        out
+                    }
+                    None => stored.clone(),
+                })
+            }
+            _ => None,
+        };
+        Some(match v {
+            Some(v) => int_bytes(v, stored.len()),
+            None => stored.clone(),
+        })
+    }
+
+    fn data_state(&self, idn: u32) -> u8 {
+        if self.is_command(idn) { self.state.get(&idn).copied().unwrap_or(0) } else { 0 }
+    }
+
+    fn store(&mut self, idn: u32, data: Vec<u8>) {
+        if self.is_command(idn) {
+            self.write_command(idn, &data);
+        }
+        if let Some(p) = self.params.get_mut(&idn) {
+            p.value = Some(data);
+        }
     }
 
     fn advance(&mut self) {
@@ -312,18 +387,14 @@ impl Servo {
                 return ecsm::error("Ecat SoE: Element is write protected");
             }
             let data = req.get("data").bytes();
-            if self.is_command(idn) {
-                self.write_command(idn, &data);
-            }
-            self.params.get_mut(&idn).unwrap().value = Some(data);
+            self.store(idn, data);
             return Json::obj(vec![("response", Json::obj(vec![]))]);
         }
         self.advance();
-        let command = self.is_command(idn);
         let p = &self.params[&idn];
         let data = match flags.as_str() {
-            "value" => match &p.value {
-                Some(v) => v.clone(),
+            "value" => match self.value(idn) {
+                Some(v) => v,
                 None => return ecsm::error("Ecat SoE: Data not readable"),
             },
             "attribute" => p.attribute.to_le_bytes().to_vec(),
@@ -340,7 +411,7 @@ impl Servo {
                 Some(v) => v.clone(),
                 None => return ecsm::error("Ecat SoE: No maximum input value"),
             },
-            "dataState" => vec![if command { self.state.get(&idn).copied().unwrap_or(0) } else { 0 }, 0],
+            "dataState" => vec![self.data_state(idn), 0],
             _ => return ecsm::error("Ecat SoE: Element not supported"),
         };
         Json::obj(vec![(
@@ -362,6 +433,8 @@ impl Device for Servo {
             &format!("{}: {} parameters, {} values not readable from the .par", cfg.name, params.len(), errors.len()),
         );
         let s = &cfg.settings;
+        let mut plate = sip::Plate::new(par, &cfg);
+        plate.set_serial(s.get("serial").as_str().unwrap_or(""))?;
         Ok(Servo {
             params,
             state: BTreeMap::new(),
@@ -379,7 +452,9 @@ impl Device for Servo {
             diag: cfg.input(".Diagnostic_message_Number"),
             first_cycle: true,
             kept_bits: 0,
-            last: Json::Null,
+            live: Live::default(),
+            plate,
+            sip: sip::Server::default(),
             cycles: 0,
             errors,
         })
@@ -389,12 +464,12 @@ impl Device for Servo {
         self.cycles += 1;
         self.advance();
         let (cw_v, sw_v) = match (&self.cw, &self.sw) {
-            (Some(c), Some(s)) => (c.clone(), s.clone()),
+            (Some(c), Some(s)) => (c, s),
             _ => return,
         };
+        let mut live = Live::default();
         if self.first_cycle {
             self.kept_bits = sw_v.get(inp) & 0x1800; // class 2/3 bits as the drive started
-            self.first_cycle = false;
         }
         let cw = cw_v.get(out);
         let (on, enable, run) = (cw & 0x8000 != 0, cw & 0x4000 != 0, cw & 0x2000 != 0);
@@ -410,28 +485,37 @@ impl Device for Servo {
         }
         sw_v.put(inp, sw);
         if let (Some(c), Some(a)) = (&self.pos_cmd, &self.pos_act) {
-            if following {
-                a.put(inp, c.get(out));
-            }
+            let command = c.get(out);
+            live.pos_cmd = Some(command);
+            live.pos_act = if following {
+                a.put(inp, command);
+                Some(command)
+            } else if self.first_cycle || self.live.pos_act.is_none() {
+                Some(a.get(inp))
+            } else {
+                self.live.pos_act // unchanged while not following
+            };
         }
         if let Some(a) = &self.vel_act {
-            let v = match (&self.vel_cmd, following) {
-                (Some(c), true) => c.get(out),
-                _ => 0,
-            };
+            live.vel_cmd = self.vel_cmd.as_ref().map(|c| c.get(out));
+            let v = if following { live.vel_cmd.unwrap_or(0) } else { 0 };
+            live.vel_act = Some(v);
             a.put(inp, v);
         }
         if let Some(t) = &self.torque {
+            live.torque = Some(0);
             t.put(inp, 0);
         }
+        let number = diag(if following { 0x0102 } else if af { 0x0010 } else { 0x0012 });
         if let Some(d) = &self.diag {
-            d.put(inp, diag(if following { 0x0102 } else if af { 0x0010 } else { 0x0012 }));
+            d.put(inp, number);
         }
-        self.last = Json::obj(vec![
-            ("control_word", Json::num(cw as f64)),
-            ("status_word", Json::num(sw as f64)),
-            ("following", Json::Bool(following)),
-        ]);
+        live.cw = Some(cw);
+        live.sw = Some(sw);
+        live.diag = Some(number);
+        live.following = following;
+        self.live = live;
+        self.first_cycle = false;
     }
 
     fn mailbox(&mut self, req: &Json) -> Json {
@@ -454,7 +538,23 @@ impl Device for Servo {
         if let Some(p) = changes.get("physics").as_bool() {
             self.physics = p;
         }
+        if let Some(s) = changes.get("serial").as_str() {
+            self.plate.set_serial(s)?;
+        }
         Ok(())
+    }
+
+    fn net_open(&mut self, conn: i32) -> Result<(), String> {
+        self.sip.open(conn);
+        Ok(())
+    }
+
+    fn net_data(&mut self, conn: i32, data: &[u8]) -> Vec<u8> {
+        self.sip_data(conn, data)
+    }
+
+    fn net_close(&mut self, conn: i32) {
+        self.sip.close(conn);
     }
 
     fn state(&self) -> Json {
@@ -470,7 +570,16 @@ impl Device for Servo {
             ("cycles", Json::num(self.cycles as f64)),
             ("commands", Json::Arr(commands)),
             ("physics", Json::Bool(self.physics)),
-            ("process", self.last.clone()),
+            (
+                "process",
+                Json::obj(vec![
+                    ("control_word", self.live.cw.map_or(Json::Null, |v| Json::num(v as f64))),
+                    ("status_word", self.live.sw.map_or(Json::Null, |v| Json::num(v as f64))),
+                    ("following", Json::Bool(self.live.following)),
+                ]),
+            ),
+            ("sip", self.sip.state()),
+            ("files", Json::Arr(vec![self.plate.connection_file()])),
         ])
     }
 }
