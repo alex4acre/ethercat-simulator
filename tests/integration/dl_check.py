@@ -11,6 +11,7 @@ Needs Ubuntu 24.04 (the library needs GLIBCXX_3.4.31):
 import ctypes
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -128,7 +129,11 @@ def check_machine(core, system, bus):
     from app.machine import BASE
     folder = os.path.join(os.path.dirname(DATA), "..", "..", "recordings", "x3-22-1209")
     with open(os.path.join(folder, "master-22.xml"), "rb") as x, open(os.path.join(folder, "master-22.ini"), "rb") as i:
-        core.put_eni(x.read(), i.read())
+        eni = x.read()                       # one channel made a 2 bit field, as the analog input modules have them
+        old = b"<Name>XI190202/Channel_1_Sample_0.Value_0</Name><DataType>BYTE</DataType><BitSize>8</BitSize>"
+        squeezed = re.sub(rb">\s+<", b"><", eni)
+        check(squeezed.count(old) == 1, "test ENI: the channel to change is there")
+        core.put_eni(squeezed.replace(old, old.replace(b"BYTE", b"BIT2").replace(b"8</BitSize>", b"2</BitSize>")), i.read())
     time.sleep(1.0)
     st = core.dl.status
     check(not st["rejected"] and all("not created" not in v for v in st["areas"].values()), f"I/O bus: areas {st['areas']}, refused nodes {st['rejected'][:3]}")
@@ -173,12 +178,31 @@ def check_machine(core, system, bus):
         ok = None not in d
         check(ok, f"I/O {k} through the simulator, 40 changes: " + (f"mean {sum(d) / len(d):.1f} ms, longest {max(d):.1f} ms (4 ms cycle)" if ok else str(d)))
     # the same signals as Data Layer nodes
+    drive = "ctrlX_DRIVE_XCS2_F_H_SoE_"
+    to = BASE + "to_devices/data/"
+    for name, values in (("XI112108/In_Channel_1.Value", (True, False, True, False)), ("XI190202/Channel_2_Sample_0.Value_0", (200, 0, 255)),
+                         ("XI190202/Channel_1_Sample_0.Value_0", (3, 1, 0, 2)), (drive + "/Torque", (12.5, -3.0, 0.0, 7.0)),
+                         ("XI522001/State.Receive_data_length", (30, 0)), ("XI522001/Receive_data.Value", (list(range(30)), [0] * 30))):
+        got = []
+        for v in values:
+            bus.write(to + name, v)
+            got.append(bus.read(to + name))
+        check(got == list(values), f"written and read back as a node: {name} {str(got)[:60]}")
+    try:
+        with Variant() as v:
+            v.set_string("abc")
+            r, _ = bus.client.write_sync(to + "XI190202/Channel_2_Sample_0.Value_0", v)
+        check(r == Result.INVALID_VALUE, f"a text for a number is refused: {r.name}")
+    except AttributeError as e:
+        check(False, str(e))
     node = BASE + "to_devices/data/XI112108/In_Channel_2.Value"
     bus.write(node, True)
     time.sleep(0.05)
     check(bus.read(RT + "input/data/XI112108/In_Channel_2.Value") is True, "an input set through its Data Layer node")
     check(get("in", "XI112108/In_Channel_2.Value") is True, "... reaches the bus and stays")
-    drive = "ctrlX_DRIVE_XCS2_F_H_SoE_"
+    bus.write(node, False)
+    time.sleep(0.05)
+    check(bus.read(RT + "input/data/XI112108/In_Channel_2.Value") is False, "... and goes off again through the node")
     v = bus.read(BASE + f"from_devices/data/{drive}/Position")
     check(isinstance(v, float), f"the drive's position as a node: {v}")
     row = next(x for x in bus.read(BASE + "from_devices/map")["variables"] if x["name"] == drive + "/Position")

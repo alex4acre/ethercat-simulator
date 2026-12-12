@@ -167,7 +167,10 @@ class DlNodes:
                 return json.loads(j.get_string()) if r == self.Result.OK else {"unconvertible": r.name}
         r, j = self.conv.converter_generate_json_simple(data, -1)
         with j:
-            return json.loads(j.get_string()) if r == self.Result.OK else {"unconvertible": r.name}
+            if r != self.Result.OK:
+                return {"unconvertible": r.name}
+            v = json.loads(j.get_string())           # {"type": "int16", "value": 5}
+            return v["value"] if isinstance(v, dict) and set(v) == {"type", "value"} else v
 
     def _variant(self, answer):
         """Answer -> (Result, Variant or None)."""

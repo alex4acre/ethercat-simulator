@@ -98,12 +98,19 @@ _INT = {"sint": "b", "usint": "B", "byte": "B", "int": "h", "uint": "H", "word":
         "dword": "I", "lint": "q", "ulint": "Q", "lword": "Q", "real": "f", "lreal": "d"}
 
 
+def _bits(size: int) -> bool:
+    """A field narrower than a byte (ENI BIT2 ... BIT7): an unsigned number at any bit offset."""
+    return 1 < size < 8
+
+
 def get(image: bytes, var: dict):
     """The value of a map variable ({"name", "bitoffset", "bitsize", "type"}) in image."""
     off, size = var["bitoffset"], var["bitsize"]
     t = var.get("type", "").rsplit("/", 1)[-1]
     if size == 1 or t in ("bool", "bit"):
         return bool(image[off // 8] >> (off % 8) & 1)
+    if _bits(size):
+        return int.from_bytes(image[off // 8:off // 8 + 2], "little") >> (off % 8) & ((1 << size) - 1)
     fmt = _INT.get(t)
     data = image[off // 8:off // 8 + size // 8]
     if fmt and struct.calcsize(fmt) * 8 == size and off % 8 == 0:
@@ -112,18 +119,37 @@ def get(image: bytes, var: dict):
 
 
 def put(image: bytearray, var: dict, value):
+    """Raises ValueError when the value doesn't fit the variable (kind or range); the image is unchanged then."""
     off, size = var["bitoffset"], var["bitsize"]
     t = var.get("type", "").rsplit("/", 1)[-1]
+    number = isinstance(value, (int, float))             # also bool
+    bad = ValueError(f"{var['name']}: can't write {value!r} as {t or size} ({size} bits)")
     if size == 1 or t in ("bool", "bit"):
+        if not number:
+            raise bad
         if value:
             image[off // 8] |= 1 << (off % 8)
         else:
             image[off // 8] &= ~(1 << (off % 8)) & 0xFF
         return
     fmt = _INT.get(t)
-    if fmt and struct.calcsize(fmt) * 8 == size and off % 8 == 0:
-        image[off // 8:off // 8 + size // 8] = struct.pack("<" + fmt, value)
-    elif isinstance(value, (list, bytes, bytearray)) and off % 8 == 0:
+    if fmt not in ("f", "d") and isinstance(value, float):
+        if not value.is_integer():
+            raise bad
+        value = int(value)
+    if _bits(size):
+        if not number or not 0 <= value < 1 << size:
+            raise bad
+        n = len(image[off // 8:off // 8 + 2])
+        v = int.from_bytes(image[off // 8:off // 8 + n], "little") & ~(((1 << size) - 1) << (off % 8))
+        image[off // 8:off // 8 + n] = (v | value << (off % 8)).to_bytes(n, "little")
+    elif number and fmt and struct.calcsize(fmt) * 8 == size and off % 8 == 0:
+        try:
+            image[off // 8:off // 8 + size // 8] = struct.pack("<" + fmt, value)
+        except (struct.error, OverflowError):
+            raise bad from None
+    elif isinstance(value, (list, bytes, bytearray)) and off % 8 == 0 and size % 8 == 0 \
+            and not (fmt and struct.calcsize(fmt) * 8 == size):
         image[off // 8:off // 8 + size // 8] = bytes(value)[:size // 8].ljust(size // 8, b"\0")
     else:
-        raise ValueError(f"{var['name']}: can't write {value!r} as {t or size} bits")
+        raise bad

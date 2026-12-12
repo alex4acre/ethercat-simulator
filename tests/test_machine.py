@@ -152,6 +152,18 @@ class MachineTest(unittest.TestCase):
         self.assertEqual(self.sim.nodes[NODE + "from_devices/data/XI522001/Transmit_data.Value"]["vtype"], "ARRAY_UINT8")
         self.assertFalse(self.sim.ops(NODE + f"from_devices/data/{DRIVE}/Position")["write"])
 
+    def test_values_that_do_not_fit(self):
+        base = NODE + "to_devices/data/"
+        for name, good, bad in ((f"{DRIVE}/Torque", 5, ["x", None, {"type": "double", "value": 5.0}, [1]]),
+                                ("XI190202/Channel_1_Sample_0.Value_0", 255, [256, -1, 1.5, "1", None, {"value": 1}]),
+                                ("XI112108/In_Channel_1.Value", True, ["false", None, {"type": "bool8", "value": False}])):
+            self.assertEqual(self.sim.write(base + name, good).result, "OK")
+            for v in bad:
+                self.assertEqual(self.sim.write(base + name, v).result, "INVALID_VALUE", (name, v))
+            self.assertEqual(self.get("to_devices", name), good)               # a refused value changes nothing
+        self.assertEqual(self.sim.write(base + "XI112108/In_Channel_1.Value", False).result, "OK")
+        self.assertFalse(self.get("to_devices", "XI112108/In_Channel_1.Value"))
+
     def test_the_page_sets_an_input_at_its_terminal(self):
         self.assertEqual(self.sim.set_input("XI112108/In_Channel_2.Value", True).result, "OK")
         for _ in range(3):
@@ -177,6 +189,25 @@ class MachineTest(unittest.TestCase):
             if r.inst:
                 used = r.pkg.cycle_fuel - r.inst.store.get_fuel()
                 self.assertLess(used, r.pkg.cycle_fuel // 2, (r.device.name, used))
+
+
+class BitFieldTest(unittest.TestCase):
+    """Fields of 2 to 7 bits (ENI BIT2: limit switches of the analog input XI modules, .22 on 2026-12-11)."""
+
+    def test_all_places(self):
+        for size in range(2, 8):
+            for off in range(0, 25 - size):
+                for old in (0x00, 0xFF):
+                    var = {"name": "x", "type": "types/plc/byte", "bitoffset": off, "bitsize": size}
+                    img = bytearray([old] * 3)
+                    for value in (0, 1, (1 << size) - 1):
+                        shm.put(img, var, value)
+                        self.assertEqual(shm.get(img, var), value)
+                        rest = int.from_bytes(img, "little") | ((1 << size) - 1) << off
+                        self.assertEqual(rest, 0xFFFFFF if old else ((1 << size) - 1) << off)      # neighbours untouched
+                    self.assertEqual(len(img), 3)
+                    with self.assertRaises(ValueError):
+                        shm.put(img, var, 1 << size)
 
 
 class MachinePythonLoopTest(MachineTest):
