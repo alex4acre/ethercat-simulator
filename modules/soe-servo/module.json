@@ -1,6 +1,6 @@
 {
   "name": "soe-servo",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "abi": 1,
   "title": "SoE ServoDrive (ctrlX DRIVE, IndraDrive)",
   "matches": [{"vendorId": 36, "protocols": ["SoE"]}],

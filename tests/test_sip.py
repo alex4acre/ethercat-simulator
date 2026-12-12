@@ -163,6 +163,12 @@ class SipTest(unittest.TestCase):
         self.c.rx(20)
         self.assertEqual((v, self.c.rx(nn + un)[-6:]), (0x3E, b"mm/min"))
 
+    def test_limits_of_bit_values_and_lists(self):
+        """REAL: DRIVE Connect's export of the XCS2 shows them (S-0-0043 0b0000 to 0b0111, S-0-0328 0 to 31)."""
+        for idn, low, high in ((43, 0, 7), (55, 0, 31), (328, 0, 31)):
+            e = self.c.everything(s(idn))
+            self.assertEqual((e["valid"] & 0x30, e["min"], e["max"]), (0x30, low.to_bytes(8, "little"), high.to_bytes(8, "little")), idn)
+
     def test_units_of_a_utf8_par(self):
         """Newer .par files (seen with AXS-V-0612) are UTF-8: their texts must pass unchanged."""
         with open(os.path.join(ROOT, "app", "data", "devices", DEV, "par.par"), "rb") as f:

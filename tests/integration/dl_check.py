@@ -262,7 +262,25 @@ def main():
         state = MASTER + "admin/fieldbus_status/master_state"
         with open(os.path.join(os.path.dirname(DATA), "..", "..", "recordings", "x3-22-1210", "master-22-1210.xml"), "rb") as f:
             eni = f.read()
+        # one device by itself, then the master: the devices follow
+        slave, addr = MASTER + "device_access/slave_state", {"addressType": "fixedphysical", "address": 1001}
+        bus.write_json(slave, {"request": dict(addr, newState="preop")})
+        r = bus.read_args(slave, {"request": addr}).get("response", {})
+        check(r.get("currentState") == "preop", f"slave_state -> preop: {r}")
+        al = bus.read_args(MASTER + "device_access/slave_online_info", {"request": addr})["response"]["alStatus"]
+        check(al == 2, f"alStatus follows: {al}")
+        bus.write(state, {"request": {"newState": "safeop"}})
+        try:
+            bus.write_json(slave, {"request": dict(addr, newState="op")})
+            check(False, "a device above the master's state is refused")
+        except BusError as e:
+            check(True, f"a device above the master's state is refused: {e}")
         bus.write(state, {"request": {"newState": "init"}})
+        try:
+            bus.read_args(MASTER + "device_access/soe/parameter", {"request": dict(addr, driveNumber=0, elementFlags="value", idn=76, maxLength=1024)})
+            check(False, "SoE in Init is refused")
+        except BusError as e:
+            check(True, f"SoE in Init is refused: {e}")
         check(bus.read(state).get("response", {}).get("currentState") == "init", "master_state -> init")
         bus.write(MASTER + "admin/fieldbus_config", {"request": {"eni": list(eni), "ini": list(b"[EtherCAT.Master]\r\nCycleTimeUs=4000\r\n")}})
         sums = bus.read(MASTER + "admin/fieldbus_config/checksum").get("response", {}).get("checksums", [])

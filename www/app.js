@@ -144,10 +144,42 @@ function moduleChoice(dev) {
   }, { choices: [...names, "(none)"], hint: "Which module simulates this device (picked automatically from the device's identity until set here)" });
 }
 
+// EtherCAT states, of the master and of one device (like slave_state on the real master)
+const ESM = [["init", 1, "Init", "no mailbox, no process data: the drives answer neither parameter reads nor DRIVE Connect; a new ENI can be downloaded"],
+  ["preop", 2, "PreOp", "parameters work, no process data"],
+  ["safeop", 4, "SafeOp", "parameters and inputs work, the drives ignore the outputs"],
+  ["op", 8, "Op", "everything works"]];
+const esmName = (al) => (ESM.find((e) => e[1] === al) || ["", 0, al === 3 ? "Bootstrap" : "?"])[2];
+const LEAVE_OP = "MOTION and the PLC lose the drives: an axis that is switched on goes into an error.";
+
+function stateButtons(current, set, max = 8) {
+  return h("div", { class: "esm" }, ESM.map(([key, al, label, what]) => {
+    const b = button(label, al > max ? `${label}: the master must be in ${label} first` : `${label}: ${what}`, null, () => set(key, label, al), { disabled: al > max });
+    if (current === al) b.classList.add("on");
+    b.setAttribute("aria-pressed", String(current === al));
+    return b;
+  }));
+}
+async function masterState(key, label, al) {
+  const now = (ESM.find((e) => e[0] === busData.bus.state) || ["", 0])[1];
+  if (al < 8 && now === 8 && !UI.confirmWrite(`EtherCAT master to ${label}`, LEAVE_OP)) return;
+  await api("PUT", "/bus/state", { state: key });
+  banner(`EtherCAT master in ${label}`, true);
+  await loadBus();
+}
+async function deviceEsm(dev, key, label, al) {
+  if (al < 8 && dev.al === 8 && !UI.confirmWrite(`${dev.name} to ${label}`, LEAVE_OP)) return;
+  await api("PUT", `/devices/${encodeURIComponent(dev.name)}/ethercat-state`, { state: key });
+  banner(`${dev.name} in ${label}`, true);
+  await loadBus();
+}
+
 function drawBus() {
   const b = busData.bus, m = busData.modules;
   const configured = !b.source.startsWith("built-in");
+  const master = (ESM.find((e) => e[0] === b.state) || ["", 3])[1];
   const rows = [
+    ["EtherCAT state", stateButtons(master, masterState), `${esmName(master)}: ${(ESM.find((e) => e[1] === master) || [0, 0, 0, "firmware download state"])[3]}`],
     ["Bus", b.source, configured ? "Download a new ENI from I/O Engineering (as to the real master) or upload one here"
       : "The bus built into the app; 'Configured bus' simulates the ENI of the active configuration"],
     ["Cycle time", b.cycle_us ? `${b.cycle_us} µs` : "–", "From the ENI's ini (CycleTimeUs)"],
@@ -161,6 +193,7 @@ function drawBus() {
     { label: "Name", hint: "Device name in the ENI", get: (d) => d.name, cls: "ui-wrap" },
     { label: "Vendor / product", hint: "Identity in the ENI", get: (d) => `${hex(d.identity.vendorId)} / ${hex(d.identity.productCode)}`, cls: "ui-mono" },
     { label: "Mailbox", hint: "Mailbox protocols in the ENI", get: (d) => d.protocols.join(", ") },
+    { label: "State", hint: "EtherCAT state of the device; change it in its Details", get: (d) => h("span", { class: d.al < master ? "bad" : null, title: d.al < master ? "Below the master's state" : "Follows the master" }, esmName(d.al)) },
     { label: "Module", hint: "The module simulating the device", get: (d) => moduleChoice(d) },
     { label: "Status", hint: "Whether the module runs", get: (d) => h("span", { class: d.status === "failed" ? "bad" : null, title: d.error || STATUS_HINT[d.status] || "" }, d.status + (d.error ? ": " + d.error : "")), cls: "ui-wrap" },
     { label: "", hint: "The device's settings, data and what its module reports", get: (d) => button("Details", `Show ${d.name}'s settings, data files and state`, null, async () => { openDevice = d.name; drawDevice(); deviceHost.scrollIntoView({ behavior: "smooth" }); }) },
@@ -190,7 +223,9 @@ async function drawDevice() {
     h("span", {}, dev.data[spec.key] ? dev.data[spec.key] + " " : h("span", { class: "bad" }, "missing "),
       button("Upload", `Upload ${spec.title || spec.key} (${(spec.types || []).join(", ")}) for ${dev.name}`, "upload", () => uploadData(dev, spec))),
     (spec.per === "device" ? "One per device" : "") + (spec.required ? ", needed to start the module" : ""), null, "data." + spec.key]);
+  const masterAl = (ESM.find((e) => e[0] === busData.bus.state) || ["", 3])[1];
   parts.push(UI.settings([
+    ["EtherCAT state", stateButtons(dev.al, (key, label, al) => deviceEsm(dev, key, label, al), masterAl), "This device only, never above the master's state; the master's next state change takes it along again"],
     ["Module", dev.module || "none", dev.error || STATUS_HINT[dev.status] || dev.status],
     ...settings, ...data,
   ]));

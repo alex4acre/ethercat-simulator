@@ -32,6 +32,10 @@ AREA_NODES = ("", "/info", "/map", "/maps-custom")   # served by the library for
 STATE_NODE = MASTER + "admin/fieldbus_status/master_state"
 CONFIG_NODE = MASTER + "admin/fieldbus_config"
 ESM = {"init": 1, "preop": 2, "bootstrap": 3, "safeop": 4, "op": 8}      # EtherCAT states (Master/States.*)
+ESM_NAME = {v: k for k, v in ESM.items()}
+MAILBOX = ("device_access/soe/", "device_access/coe/")      # need at least PreOp
+# Not confirmed on the real master: its error texts for these two cases (docs/design-0.2.md 12)
+NO_MAILBOX = "Ecat: Invalid state (the device is in Init: no mailbox)"
 
 
 class Answer:
@@ -82,11 +86,13 @@ class Sim:
         self.slaves = dict(recording.slaves)       # bus position -> {"ethercatAddr", ...} for addressing
         self.rec_pos = {p: p for p in recording.slaves}   # bus position -> recorded position (same device)
         self.state = {"currentState": "op", "requestedState": "op"}    # the master's state (simulated: no delay)
+        self.al = {p: 8 for p in self.slaves}      # bus position -> the device's EtherCAT state
         self.pending_config = None         # (eni, ini) downloaded in Init, applied when Op is requested
         self.on_download = None            # core: save a downloaded ENI (eni, ini) -> error text or ""
         self.on_restart = None             # core: rebuild the bus with the downloaded ENI (asynchronously)
         if self.master:
             self._apply_bus()
+            self.al = {p: 8 for p in self.slaves}
         self.clock = clock
         self.lock = threading.RLock()
         self.written = {}                 # path -> value written (JSON form), served on later reads
@@ -158,8 +164,11 @@ class Sim:
                 return                     # no process data exchange below SafeOp
             if self.devices:
                 self.devices.cycle()
-            for d in self.drives.values():
-                d.cycle(self.images, shm.get, shm.put)
+            for pos, d in self.drives.items():
+                al = self.al.get(pos, 8)
+                if al >= 4:                # SafeOp: inputs only, the drive ignores the outputs
+                    d.cycle(self.images if al == 8 else dict(self.images, output=bytes(len(self.images["output"]))),
+                            shm.get, shm.put)
 
     # --- access log ------------------------------------------------------------------------------------
 
@@ -289,14 +298,48 @@ class Sim:
         with self.lock:
             old = self.state["currentState"]
             self.state = {"currentState": new, "requestedState": new}
+            for pos in self.al:            # the devices follow, also one that was switched by itself
+                self._device_to(pos, ESM[new])
             self._set_master_vars()
-            if self.devices:
-                self.devices.transition(ESM[old], ESM[new])
             restart = new == "op" and self.pending_config is not None
         if restart and self.on_restart:
             self.on_restart()            # the bus is rebuilt with the downloaded ENI after this answer
-        note = f"master {old} -> {new}" + (" (rebuilding the bus with the downloaded ENI)" if restart else "")
+        from app.devices import steps
+        way = [old] + [ESM_NAME[b] for _, b in steps(ESM[old], ESM[new])]
+        if way[-1] != new:
+            way.append(new)
+        note = f"master {' -> '.join(way)}" + (" (rebuilding the bus with the downloaded ENI)" if restart else "")
         return self._json_answer(STATE_NODE, value, "writeType", note)
+
+    def _device_to(self, pos: int, al: int):
+        self.al[pos] = al
+        if self.devices:
+            self.devices.transition(pos, al)
+
+    def _slave_state(self, pos: int) -> dict:
+        name = ESM_NAME[self.al.get(pos, 8)]
+        return {"response": {"currentState": name, "requestedState": name}}
+
+    def _slave_state_write(self, pos: int, value, t) -> Answer:
+        """device_access/slave_state: one device by itself, never above the master's state."""
+        new = value["request"].get("newState")
+        if new not in ESM:
+            return Answer("INVALID_VALUE", note=f"newState must be one of {', '.join(ESM)}")
+        with self.lock:
+            master = self.state["currentState"]
+            if ESM[new] > ESM[master]:
+                return Answer("FAILED", note=f"position {pos}: Ecat: Invalid state (the master is only in {master})")
+            old = ESM_NAME[self.al[pos]]
+            self._device_to(pos, ESM[new])
+            self._set_master_vars()
+        return Answer("OK", "json", value, t, note=f"position {pos}: {old} -> {new}")
+
+    def request_state(self, new: str, pos: int = None) -> Answer:
+        """The page's buttons: the same writes as through the Data Layer, so they are in the access log too."""
+        if pos is None:
+            return self.write(STATE_NODE, {"request": {"newState": new}})
+        return self.write(MASTER + "device_access/slave_state", {"request": {
+            "addressType": "fixedphysical", "address": self.slaves[pos]["ethercatAddr"], "newState": new}})
 
     def _config_write(self, value) -> Answer:
         from app.eni import Bus
@@ -328,6 +371,11 @@ class Sim:
         for name in ("Master/States.Current", "Master/States.Requested"):
             if name in v:
                 shm.put(self.images["input"], v[name], ESM[self.state["currentState"]])
+        if self.master:                    # a device below SafeOp doesn't take part in the process data exchange
+            valid = bool(self.al) and min(self.al.values()) >= 4 and ESM[self.state["currentState"]] >= 4
+            for name in ("Master/SyncUnits/default.WkcValidIn", "Master/SyncUnits/default.WkcValidOut"):
+                if name in v:
+                    shm.put(self.images["input"], v[name], valid)
 
     def create(self, path: str, value) -> Answer:
         allowed = self.ops(path).get("create")
@@ -349,15 +397,22 @@ class Sim:
         if not isinstance(req, dict):
             return None
         pos = autoinc_pos(req.get("addressedRequest", req), self.slaves)
-        if (sub in ("device_access/slave_online_info", "device_access/soe/parameter") or sub.startswith("device_access/coe/")
+        if (sub in ("device_access/slave_online_info", "device_access/soe/parameter", "device_access/slave_state") or sub.startswith("device_access/coe/")
                 or sub in BUS_CALLS or any(k[0] == sub for k in self.rec.calls)):
             if pos is None or pos not in self.slaves:
                 return Answer("FAILED", note="no device at this address (Ecat: Device not found)")
         t = self.rec.ref(path, "readType")
+        if sub == "device_access/slave_state":
+            r = self._slave_state(pos)
+            return Answer("OK", "json", r, t, note=f"position {pos}: {r['response']['currentState']}")
+        if pos is not None and sub.startswith(MAILBOX) and self.al.get(pos) == 1:
+            return Answer("FAILED", note=f"position {pos}: {NO_MAILBOX}")
         if self.master and sub in BUS_CALLS and BUS_CALLS[sub][1] == "read":
             d = self.master.bus.devices[pos]
-            return Answer("OK", "json", {"response": BUS_CALLS[sub][0](self.master, d, req)}, t,
-                          note=f"position {pos}: from the ENI")
+            r = BUS_CALLS[sub][0](self.master, d, req)
+            if sub == "device_access/slave_online_info":
+                r["alStatus"] = self.al[pos]
+            return Answer("OK", "json", {"response": r}, t, note=f"position {pos}: from the ENI")
         if sub == "device_access/soe/parameter" and self.devices:
             a = self._module_answer(pos, "SoE", "read", req, t)
             if a is not None:
@@ -371,7 +426,7 @@ class Sim:
         if c is not None and sub != "device_access/slave_online_info":
             return self._call_answer(c, pos, t)
         if sub == "device_access/slave_online_info":
-            return Answer("OK", "json", {"response": self.rec.slaves[rpos]}, t, note=f"online info of position {pos}")
+            return Answer("OK", "json", {"response": dict(self.rec.slaves[rpos], alStatus=self.al.get(pos, 8))}, t, note=f"online info of position {pos}")
         if sub == "device_access/soe/parameter":
             idn, flags = req.get("idn"), req.get("elementFlags")
             p = self.rec.soe.get((rpos, idn))
@@ -461,6 +516,13 @@ class Sim:
             return None
         pos = autoinc_pos(req.get("addressedRequest", req), self.slaves)
         t = self.rec.ref(path, "writeType") or self.rec.ref(path, "readType")
+        if sub == "device_access/slave_state" or sub.startswith(MAILBOX):
+            if pos is None or pos not in self.slaves:
+                return Answer("FAILED", note="no device at this address (Ecat: Device not found)")
+            if sub == "device_access/slave_state":
+                return self._slave_state_write(pos, value, t)
+            if self.al.get(pos) == 1:
+                return Answer("FAILED", note=f"position {pos}: {NO_MAILBOX}")
         if self.master and sub in BUS_CALLS and BUS_CALLS[sub][1] == "write":
             if pos is None or pos not in self.slaves:
                 return Answer("FAILED", note="no device at this address (Ecat: Device not found)")

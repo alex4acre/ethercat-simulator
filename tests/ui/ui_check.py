@@ -50,6 +50,25 @@ try:
     b.check(len(set(round(w) for w in widths)) == 1, f"bus buttons all one width {widths}")
     b.js("window.scrollTo(0, 0)")
     b.shot("bus")
+    # EtherCAT states: the master's buttons and one device's
+    on = "[...document.querySelectorAll('%s .esm .ui-btn.on')].map((x) => x.textContent).join()"
+    click = "window.confirm = () => true; [...document.querySelectorAll('%s .esm .ui-btn')].find((x) => x.textContent === '%s').click()"
+    b.check(b.js("return " + on % "#bus .ui-settings") == "Op,Op", "master and device show Op")
+    widths = b.js("return [...document.querySelectorAll('#bus .esm .ui-btn')].map((x) => x.getBoundingClientRect().width)")
+    b.check(len(widths) == 8 and len(set(round(w) for w in widths)) == 1, f"state buttons one width {widths}")
+    b.js("window.confirm = (t) => { window.asked = t; return false; }; [...document.querySelectorAll('#bus .esm .ui-btn')].find((x) => x.textContent === 'Init').click()")
+    b.check(b.until("(window.asked || '').includes('MOTION')"), "leaving Op asks first")
+    b.js(click % ("#bus", "SafeOp"))
+    b.check(b.until(on % "#bus .ui-settings" + " === 'SafeOp,SafeOp'"), "SafeOp: the device follows the master")
+    b.check(b.js("return [...document.querySelectorAll('#bus .esm')][1].querySelectorAll('button')[3].disabled"), "a device can't go above the master")
+    b.js("window.scrollTo(0, 0)")
+    b.shot("states")
+    b.js("[...[...document.querySelectorAll('#bus .esm')][1].querySelectorAll('button')].find((x) => x.textContent === 'PreOp').click()")
+    b.check(b.until(on % "#bus .ui-settings" + " === 'SafeOp,PreOp'"), "one device alone to PreOp")
+    b.js(click % ("#bus", "Init"))
+    b.check(b.until(on % "#bus .ui-settings" + " === 'Init,Init' && document.querySelector('#bus').textContent.includes('off in Init')"), "Init: the S/IP port is off")
+    b.js(click % ("#bus", "Op"))
+    b.check(b.until(on % "#bus .ui-settings" + " === 'Op,Op' && document.querySelector('#bus').textContent.includes('listening')"), "back to Op")
     # DRIVE Connect section, against a stand-in for its folder (WebDAV), drive list and scan
     b.check(b.until("document.querySelector('#driveconnect').textContent.includes('unknown')"), "without DRIVE Connect: status unknown, with the reason")
     b.js("const e = document.createElement('script'); e.textContent = arguments[0]; document.head.appendChild(e)", """

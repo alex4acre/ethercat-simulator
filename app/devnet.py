@@ -56,7 +56,15 @@ class Port:
 
     def info(self) -> dict:
         return {"address": self.address, "port": self.port, "connections": len(self.conns),
-                "status": self.error or ("closed" if self.closed else "listening")}
+                "status": self.error or ("closed" if self.closed else "off in Init" if self.run.al == 1 else "listening")}
+
+    def drop(self):
+        """End the open connections (the device went to Init); new ones are refused until it leaves Init."""
+        for s in list(self.conns.values()):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def _accept(self):
         while not self.closed:
@@ -65,7 +73,7 @@ class Port:
             except OSError:
                 return
             with self.lock:
-                if self.closed or self.run.status != "running" or len(self.conns) >= MAX_CONNECTIONS:
+                if self.closed or self.run.status != "running" or self.run.al == 1 or len(self.conns) >= MAX_CONNECTIONS:
                     c.close()
                     continue
                 n, self.next = self.next, self.next + 1

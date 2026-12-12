@@ -361,15 +361,27 @@ class Core:
         with self.sim.lock:                # not while the bus cycle runs the same module
             return self.sim.devices.device_state(pos)
 
+    def request_state(self, new: str, name: str = None) -> dict:
+        """The master's EtherCAT state, or one device's (name), as a write to the Data Layer node would change it."""
+        sim, pos = self.sim, None
+        if name is not None:
+            pos = next((d.position for d in (sim.master.bus.devices if sim.master else []) if d.name == name), None)
+            if pos is None:
+                raise KeyError(f"no device {name!r} on the bus")
+        a = sim.request_state(new, pos)
+        if a.result != "OK":
+            raise ValueError(a.note)
+        return self.bus_state()
+
     def bus_state(self) -> dict:
         m = self.sim.master
         if not m:
-            return {"source": self.eni_source, "devices": []}
-        return {"source": self.eni_source, "cycle_us": m.bus.cycle_us, "input_bytes": m.in_size,
+            return {"source": self.eni_source, "state": self.sim.state["currentState"], "devices": []}
+        return {"source": self.eni_source, "state": self.sim.state["currentState"], "cycle_us": m.bus.cycle_us, "input_bytes": m.in_size,
                 "output_bytes": m.out_size,
                 "devices": [{"position": d.position, "address": d.phys_addr, "name": d.name,
                              "vendor_id": d.identity.get("vendorId"), "product_code": d.identity.get("productCode"),
-                             "protocols": d.protocols, "recorded": d.position in self.sim.rec_pos}
+                             "protocols": d.protocols, "al": self.sim.al.get(d.position, 8), "recorded": d.position in self.sim.rec_pos}
                             for d in m.bus.devices]}
 
     def stop(self):

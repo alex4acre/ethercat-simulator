@@ -130,7 +130,7 @@ const dcRemove = () => dcRun(async () => {
 
 /** Called after every bus poll: reads DRIVE Connect's side again only when the devices changed. */
 async function dcBusChanged() {
-  const key = JSON.stringify(((busData.modules || {}).devices || []).map((d) => [d.name, d.status, d.net && d.net.map((n) => n.address), d.settings]));
+  const key = JSON.stringify(((busData.modules || {}).devices || []).map((d) => [d.name, d.status, d.net && d.net.map((n) => n.address), d.al === 1, d.settings]));
   if (key === dc.key || dc.busy) return;
   dc.key = key;
   dc.busy = true;

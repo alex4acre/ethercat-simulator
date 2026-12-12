@@ -53,6 +53,7 @@ struct Servo {
     vel_act: Option<Var>,
     torque: Option<Var>,
     diag: Option<Var>,
+    al: i32, // EtherCAT state: 1 INIT, 2 PREOP, 4 SAFEOP, 8 OP
     first_cycle: bool,
     kept_bits: i64,
     live: Live,
@@ -251,7 +252,9 @@ fn parse_par(bytes: &[u8]) -> (BTreeMap<u32, Param>, Vec<String>) {
             if t == "--" {
                 None
             } else {
-                fixed_len(length).and_then(|n| element_bytes(t, n, fmt, dec))
+                // a list's limits are those of one element
+                let n = fixed_len(if (5..=7).contains(&length) { length - 4 } else { length });
+                n.and_then(|n| element_bytes(t.strip_prefix("0b").unwrap_or(t), n, fmt, dec))
             }
         };
         let rest = &lines[6..];
@@ -450,6 +453,7 @@ impl Device for Servo {
             vel_act: cfg.input(".Velocity_controller_Velocity_actual_value"),
             torque: cfg.input(".Torque_Force_Torque_actual_value"),
             diag: cfg.input(".Diagnostic_message_Number"),
+            al: 1,
             first_cycle: true,
             kept_bits: 0,
             live: Live::default(),
@@ -460,9 +464,17 @@ impl Device for Servo {
         })
     }
 
+    fn transition(&mut self, _from: i32, to: i32) -> Result<(), String> {
+        self.al = to;
+        Ok(())
+    }
+
     fn cycle(&mut self, out: &[u8], inp: &mut [u8], _dt_us: u32) {
-        self.cycles += 1;
         self.advance();
+        if self.al < 4 {
+            return; // no process data below SafeOp: the inputs keep their last values
+        }
+        self.cycles += 1;
         let (cw_v, sw_v) = match (&self.cw, &self.sw) {
             (Some(c), Some(s)) => (c, s),
             _ => return,
@@ -471,7 +483,8 @@ impl Device for Servo {
         if self.first_cycle {
             self.kept_bits = sw_v.get(inp) & 0x1800; // class 2/3 bits as the drive started
         }
-        let cw = cw_v.get(out);
+        // SafeOp: inputs only, the drive ignores the outputs (an enabled axis is off then)
+        let cw = if self.al == 8 { cw_v.get(out) } else { 0 };
         let (on, enable, run) = (cw & 0x8000 != 0, cw & 0x4000 != 0, cw & 0x2000 != 0);
         let af = on && enable;
         let mut sw = self.kept_bits | if af { 0xC000 } else { 0x8000 };

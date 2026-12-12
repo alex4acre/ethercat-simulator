@@ -23,6 +23,14 @@ import os
 from app import devnet, wasmhost
 
 STATES = {"INIT": 1, "PREOP": 2, "SAFEOP": 4, "OP": 8}
+UP = [1, 2, 4, 8]
+
+
+def steps(frm: int, to: int) -> list:
+    """The single EtherCAT state changes from one state to another: Op -> Init is (8,4) (4,2) (2,1). Bootstrap (3) is
+    entered from and left to Init; the modules don't see it."""
+    i, j = UP.index(1 if frm == 3 else frm), UP.index(1 if to == 3 else to)
+    return [(UP[k], UP[k + 1]) for k in range(i, j)] if j > i else [(UP[k], UP[k - 1]) for k in range(i, j, -1)]
 
 
 class DeviceRun:
@@ -37,13 +45,14 @@ class DeviceRun:
         self.status = "no module"     # "running" | "failed" | "no module" | "not started"
         self.error = ""
         self.log = []                 # the module's log lines (last 200)
+        self.al = 8                   # its EtherCAT state (1 Init, 2 PreOp, 3 Bootstrap, 4 SafeOp, 8 Op)
         self.net = []                 # devnet.Port: the TCP ports the core opened for the module
 
     def info(self) -> dict:
         d = self.device
         return {"position": d.position, "address": d.phys_addr, "name": d.name, "identity": d.identity,
                 "protocols": d.protocols, "module": f"{self.pkg.name} {self.pkg.version}" if self.pkg else "",
-                "status": self.status, "error": self.error, "settings": self.settings,
+                "status": self.status, "error": self.error, "al": self.al, "settings": self.settings,
                 "data": {k: os.path.basename(p) for k, p in self.data_files.items()}, "net": [p.info() for p in self.net],
                 "log": self.log[-20:]}
 
@@ -223,22 +232,21 @@ class DeviceSet:
             run.status, run.error = "failed", reason
             self.log(f"{run.device.name}: stopped: {reason}")
 
-    def transition(self, frm: int, to: int):
-        """The master changed state: every running module goes the same way (one step at a time)."""
-        up = [1, 2, 4, 8]
-        if frm == to or frm not in up or to not in up:
-            return
-        i, j = up.index(frm), up.index(to)
-        steps = [(up[k], up[k + 1]) for k in range(i, j)] if j > i else [(up[k], up[k - 1]) for k in range(i, j, -1)]
-        for run in self.runs:
-            if run.status != "running":
-                continue
+    def transition(self, pos: int, to: int):
+        """One device goes to another EtherCAT state, one step at a time. In Init it has no mailbox, so no network
+        (EoE) either: its connections are dropped."""
+        run = self.runs[pos]
+        frm, run.al = run.al, to
+        if run.status == "running":
             try:
-                for a, b in steps:
+                for a, b in steps(frm, to):
                     run.inst.transition(a, b)
             except wasmhost.ModuleError as e:
                 run.status, run.error = "failed", str(e)
                 self.log(f"{run.device.name}: {e}")
+        if to == 1:
+            for p in run.net:
+                p.drop()
 
     def mailbox(self, pos: int, protocol: str, op: str, request: dict):
         """The module's answer, or None when no running module handles this protocol for the device."""

@@ -48,6 +48,12 @@ shows which drives it lists. **Remove** deletes them and scans again: press it b
 page does this with the user's own ctrlX login and touches only files named `ecat-sim-*.json`. Press Connect again after
 adding a drive. Also built in: soe-servo 1.1.1 (units of UTF-8 .par files).
 
+**0.4.0: EtherCAT states like the master.** The page has Init, PreOp, SafeOp and Op buttons for the master and for each
+device (Details); the same through the Data Layer with `admin/fieldbus_status/master_state` and
+`device_access/slave_state`. The devices follow the master, one step at a time; a single device can be lower than the
+master, not higher. SafeOp: inputs work, the drives ignore the outputs. Below SafeOp: no process data. Init: no mailbox,
+so no SoE/CoE and no DRIVE Connect. soe-servo 1.2.0 also shows the limits of bit values and lists.
+
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
 the EtherCAT master app is NOT installed.
 

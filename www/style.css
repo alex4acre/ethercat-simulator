@@ -11,3 +11,6 @@ td.wrap { white-space: pre-wrap; word-break: break-all; max-width: 40ch; }
 .ui-sec-btns .ui-btn { width: 11.5em; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 td .ui-btn { min-width: 6.5em; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 h4 { margin: 12px 0 4px; }
+.esm { display: flex; gap: 8px; flex-wrap: wrap; }
+.esm .ui-btn { width: 6.5em; }
+.esm .ui-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }

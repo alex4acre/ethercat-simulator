@@ -290,6 +290,14 @@ work too, as long as the exports match. A small Rust helper crate (`ecat-sim-mod
 With it, a module is mostly its behaviour. Modules are tested on the VM with the same wasmtime the app uses, so
 there is no snap build for module work.
 
+### 4.6 EtherCAT states (0.4.0)
+
+- The core keeps the master's state and one per device (`sim.al`). A module hears every single step through
+  `transition(from, to)`; soe-servo ignores the outputs in SafeOp and leaves the inputs alone below it.
+- The core itself refuses SoE/CoE for a device in Init, drops its TCP connections and refuses new ones.
+- `slave_online_info.alStatus`, `slave_state`, `Master/States.*` and the WkcValid bits follow.
+- Every rebuild of the bus (module, ENI, data file) starts in Op again.
+
 ## 5. Modules shipped with the app
 
 They are ordinary module files in the app's defaults. Uploading a newer version replaces them.
@@ -455,11 +463,17 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.2.0 | core from the ENI (regression tests against the recordings), WebAssembly host, soe-servo in Rust (0.1.2 behaviour), page: bus + device + modules + bus file, storage, permissions |
 | 0.2.1 | ENI download like the master (state machine, fieldbus_config in init, checksum, restart at op); default bus = master's ethercat.xml in the active configuration |
 | 0.2.x | io-coupler (XB-EC-12 + XI), parameters saved as .par |
+| 0.4.0 | EtherCAT states of master and devices (§4.6): page buttons, slave_state, alStatus, SafeOp/Init behaviour |
 | later | physics in soe-servo |
 | 0.3.0 | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
 | later | cia402; module-to-module data |
 
 ## 12. Open points
+
+0. **EtherCAT states, not confirmed on the real master** (0.4.0): its error for SoE/CoE in Init; whether it refuses a
+   device state above its own; whether Op -> Init in one request is stepped the same way; what WkcValidIn/Out do with
+   one device below SafeOp (here: both false); which error a drive that was switched on shows when the bus leaves Op
+   (here: none, it is just off).
 
 1. **S/IP for DRIVE Connect: works on the X3 (0.3.0, 2026-12-11).** Measured on .22 (2026-12-11) with `tools/sip_probe.py` on
    a VM: DRIVE Connect accepts a drive from an extra connections file, reads it and writes to it, and it dials addresses

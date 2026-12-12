@@ -17,6 +17,8 @@ active configuration's load/save hooks: app/framework/web.py).
   PUT    /bus/source            {"source": "configuration" | "builtin"}: which bus to simulate     (rw.modules)
                                 (an ENI downloaded by I/O Engineering arrives through the master's
                                 fieldbus_config node and is saved with the master's configuration)
+  PUT    /bus/state             {"state": "init"|"preop"|"safeop"|"op"}: the master's EtherCAT state (rw)
+  PUT    /devices/<name>/ethercat-state   the same for one device (not above the master's)      (rw)
   PUT    /modules               body = a .ecsm module file                                 (rw.modules)
   DELETE /modules/<name>        remove an uploaded module                                  (rw.modules)
   PATCH  /devices/<name>        {"module": name|""|null} (rw.modules), {"settings": {...}} (rw)
@@ -76,11 +78,13 @@ class RequestHandler(ApiHandler):
         ("GET", r"/bus", "get_bus"),
         ("PUT", r"/bus", "put_bus"),
         ("PUT", r"/bus/source", "put_bus_source"),
+        ("PUT", r"/bus/state", "put_bus_state"),
         ("PUT", r"/modules", "put_module"),
         ("DELETE", r"/modules/([^/]+)", "delete_module"),
         ("PATCH", r"/devices/([^/]+)", "patch_device"),
         ("PUT", r"/devices/([^/]+)/data/([^/]+)", "put_device_data"),
         ("GET", r"/devices/(\d+)/state", "get_device_state"),
+        ("PUT", r"/devices/([^/]+)/ethercat-state", "put_device_ethercat_state"),
     ]
     ERRORS = ((ModuleError, 400),)
     MAX_BODY = 16 * 1024 * 1024       # an ENI in base64 JSON (large buses: several MB)
@@ -110,6 +114,20 @@ class RequestHandler(ApiHandler):
         if src not in ("configuration", "builtin"):
             raise HttpError(400, 'source must be "configuration" or "builtin"')
         self.send_json(200, core.set_bus_source(src))
+
+    def put_bus_state(self):
+        self.need("rw")
+        self.send_json(200, core.request_state(self.new_state()))
+
+    def put_device_ethercat_state(self, name):
+        self.need("rw")
+        self.send_json(200, core.request_state(self.new_state(), name))
+
+    def new_state(self) -> str:
+        state = self.read_json().get("state")
+        if state not in ("init", "preop", "safeop", "op"):
+            raise HttpError(400, 'state must be "init", "preop", "safeop" or "op"')
+        return state
 
     def put_module(self):
         self.need("modules")
