@@ -532,7 +532,8 @@ modules in separate processes with restricted rights, with less isolation. This 
    hung after a kill. Hence: own task `ecatsim` (same cycle time, priority mid) and a helper program without any
    simulation, which leaves the scheduler when the simulator ends or dies. Left over: if the helper itself is killed
    (out of memory, kill -9) its entry stays and the switch to Service hangs; a restart of the ctrlX clears it.
-   Not known: whether the helper needs the process-control plug (connected by hand over SSH only) in the snap.
+   Priority, CPU core and cycle time are the task's own settings (ctrlX Scheduler page); the app gives the defaults when
+   it registers. To check on a ctrlX: `ecatsim` on the same core as ctrlXAutomation, else it doesn't run after it.
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.

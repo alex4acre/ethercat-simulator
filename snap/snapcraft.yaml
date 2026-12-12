@@ -28,7 +28,6 @@ apps:
       - datalayer
       - datalayer-shm         # realtime areas; connect by hand: sudo snap connect ecat-sim:datalayer-shm rexroth-automationcore:datalayer-shm
       - active-solution
-      - process-control       # the scheduler helper: priority of its thread; not connected by itself, works without?
     slots:
       - package-assets
       - package-run
