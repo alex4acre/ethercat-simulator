@@ -78,7 +78,7 @@ function drawDc() {
   const stale = (dc.files || []).filter((f) => !dc.drives.some((d) => d.file === f));
   dcHost.replaceChildren(UI.table([
     { label: "Device", hint: "The simulated device on the bus", get: (d) => d.device },
-    { label: "Drive name", hint: "The drive's name in DRIVE Connect: its type and serial number (setting \"Serial number\" in the device's Details)", get: (d) => d.name, cls: "ui-mono" },
+    { label: "Drive name", hint: "The drive's name in DRIVE Connect: its type and serial number (setting \"Serial number\" in the device's box)", get: (d) => d.name, cls: "ui-mono" },
     { label: "Address", hint: "The drive's own address, reachable only for apps on this ctrlX", get: (d) => d.ip, cls: "ui-mono" },
     { label: "In DRIVE Connect", hint: "Whether DRIVE Connect lists the drive", get: (d) => { const [t, cls, why] = dcStatus(d); return h("span", { class: cls, title: why }, t); } },
   ], dc.drives, { key: (d) => d.file, empty: "No simulated drive that DRIVE Connect could reach" }),

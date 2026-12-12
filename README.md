@@ -20,7 +20,7 @@ variables, device configuration and online info are generated from the ENI/ini t
 Every device is simulated by a module (`.ecsm` = zip with `module.json` + `module.wasm` + data), precompiled and
 instantiated before OP and run by wasmtime (native C loop over all devices per cycle). Built in: `soe-servo` (Rust,
 `modules/soe-servo`, reads the device's .par file). Devices without a module answer as the recording did. The page
-shows the bus, a device table (module choice, status, Details: settings, data upload, module state) and the uploaded
+shows the bus, one folding box per device (module choice, status, settings, data upload, module state) and the uploaded
 modules. Permissions: `ecat-sim.web.r` (read), `.rw` (settings, inputs), `.rw.modules` (modules, ENI, data files).
 
 **0.2.1: it takes ENI downloads like the master.** `admin/fieldbus_status/master_state` runs the state machine
@@ -37,7 +37,7 @@ XCS2). "Built-in bus" forces the built-in one; "Configured bus" goes back.
 **0.3.0: DRIVE Connect can see the simulated SoE drives.** soe-servo (since 1.1.0) speaks S/IP, the
 protocol DRIVE Connect uses for real drives (TCP 35021). Each device gets its own address on the ctrlX's loopback
 (position 0 = `127.0.1.1`), so it isn't reachable from the network: S/IP has no login. Reads and writes work on the
-drive's parameters, and S-0-0051, S-0-0135 and the other values DRIVE Connect polls are live. The device's Details show the
+drive's parameters, and S-0-0051, S-0-0135 and the other values DRIVE Connect polls are live. The device's box shows the
 address and a connection file for DRIVE Connect (Download). Put it there only while the simulator runs: an entry nobody answers blocked DRIVE Connect's drive list for about
 8 minutes (seen 2026-12-11), real drives included. Tested on the X3 on 2026-12-11 with two simulated drives; the protocol before that with
 `tools/sip_probe.py` on a VM.
@@ -49,7 +49,7 @@ page does this with the user's own ctrlX login and touches only files named `eca
 adding a drive. Also built in: soe-servo 1.1.1 (units of UTF-8 .par files).
 
 **0.4.0: EtherCAT states like the master.** The page has Init, PreOp, SafeOp and Op buttons for the master and for each
-device (Details); the same through the Data Layer with `admin/fieldbus_status/master_state` and
+device (in its box); the same through the Data Layer with `admin/fieldbus_status/master_state` and
 `device_access/slave_state`. The devices follow the master, one step at a time; a single device can be lower than the
 master, not higher. SafeOp: inputs work, the drives ignore the outputs. Below SafeOp: no process data. Init: no mailbox,
 so no SoE/CoE and no DRIVE Connect. soe-servo 1.2.0 also shows the limits of bit values and lists.

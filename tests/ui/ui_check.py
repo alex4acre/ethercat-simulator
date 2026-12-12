@@ -3,7 +3,7 @@
 
 """End-to-end UI check in headless Firefox (tests/framework/uidriver.py), against the simulated ctrlX.
 
-    ECAT_SIM_FAKE=1 ECAT_SIM_DATA=<a folder that doesn't exist yet> python3 -m app.main   # a FRESH backend each run
+    ECAT_SIM_FAKE=1 ECAT_SIM_DATA=<new empty folder>/ecat-sim python3 -m app.main   # a FRESH backend each run
     /snap/bin/firefox.geckodriver --port 4444
     python3 tests/ui/ui_check.py <screenshot folder>    # with the Firefox snap: a folder under ~/snap/firefox/common
 
@@ -35,18 +35,18 @@ try:
     b.shot("log")
     b.js("const i = document.querySelector('#log .ui-filter input, #log input[type=search], #log .toolbar input:not([type=checkbox])'); i.value = 'S-0-0326'; i.dispatchEvent(new Event('input', {bubbles: true}))")
     b.check(b.until("[...document.querySelectorAll('#log tbody tr')].length === 1"), "the filter keeps the one matching entry")
+    dev = "document.querySelector('.devices details.ui-sec')"
+    b.check(b.until(dev + " !== null") and not b.js("return " + dev + ".open"), "a device is a folding box, closed at first")
+    b.check(b.js("return " + dev + ".querySelector('summary').textContent.includes('ctrlX_DRIVE_XCS2_F_H_SoE_') && " + dev + ".querySelector('summary').textContent.includes('running')"), "its closed line shows name and status")
     b.js("document.querySelectorAll('details').forEach((d) => d.open = true); document.querySelector('#images details').dispatchEvent(new Event('toggle'))")
     b.check(b.until("document.querySelector('#images tbody tr') !== null && document.querySelector('#images').textContent.includes('Master/States.Current')"), "process images are listed")
     b.shot("images")
     # the bus, its devices and modules (0.2)
-    b.check(b.until("document.querySelectorAll('#bus tbody').length > 1 && document.querySelectorAll('#bus tbody')[1].textContent.includes('ctrlX_DRIVE_XCS2_F_H_SoE_')"), "the bus lists the XCS2")
-    b.check(b.js("return document.querySelectorAll('#bus tbody')[1].textContent.includes('running')"), "its module runs")
     b.check(b.js("return document.querySelector('#modules tbody').textContent.includes('soe-servo')"), "soe-servo is listed as a module")
-    b.js("[...document.querySelectorAll('#bus tbody button')].find((x) => x.textContent === 'Details').click()")
-    b.check(b.until("document.querySelector('#bus').textContent.includes('Command execution time') && document.querySelector('#bus').textContent.includes('par.par')"), "device details: settings and data file")
-    b.check(b.until("document.querySelector('#bus').textContent.includes('Module state')"), "device details: the module's state")
-    b.check(b.until("document.querySelector('#bus').textContent.includes('127.0.1.1:35021') && document.querySelector('#bus').textContent.includes('listening')"), "device details: its own address and S/IP port")
-    b.check(b.until("[...document.querySelectorAll('#bus pre')].some((x) => { try { return !!JSON.parse(x.textContent) && x.textContent.includes('127.0.1.1'); } catch (e) { return false; } })"), "device details: the DRIVE Connect connection file")
+    b.check(b.until("document.querySelector('#bus').textContent.includes('Command execution time') && document.querySelector('#bus').textContent.includes('par.par')"), "device box: settings and data file")
+    b.check(b.until("document.querySelector('#bus').textContent.includes('Module state')"), "device box: the module's state")
+    b.check(b.until("document.querySelector('#bus').textContent.includes('127.0.1.1:35021') && document.querySelector('#bus').textContent.includes('listening')"), "device box: its own address and S/IP port")
+    b.check(b.until("[...document.querySelectorAll('#bus pre')].some((x) => { try { return !!JSON.parse(x.textContent) && x.textContent.includes('127.0.1.1'); } catch (e) { return false; } })"), "device box: the DRIVE Connect connection file")
     b.check(b.js("return [...document.querySelectorAll('#bus button')].some((x) => x.textContent === 'Download' && x.title)"), "the connection file has a Download button")
     b.js("[...document.querySelectorAll('#bus h4')].find((x) => x.textContent === 'Network').scrollIntoView()")
     b.shot("network")
@@ -134,6 +134,26 @@ dc.key = ''; dcBusChanged();""")
     time.sleep(1)
     req = urllib.request.Request(URL + "api/v1/image/to_devices", headers={"Authorization": "Bearer dev"})
     b.check(next(v["value"] for v in json.load(urllib.request.urlopen(req)) if v["name"] == "XI112108/In_Channel_3.Value") is True, "an input switched on the page")
+    # opening and closing the boxes, over a refresh and a reload
+    lines = "[...document.querySelectorAll('.devices details.ui-sec')]"
+    b.check(b.js("return " + lines + ".length") == 8 and b.js("return " + lines + ".map((d) => d.querySelector('.dev-line > span').textContent).join()") == "0,1,2,3,4,5,6,7", "eight boxes in bus order")
+    lefts = b.js("return " + lines + ".map((d) => [...d.querySelectorAll('.dev-line > span')].map((c) => Math.round(c.getBoundingClientRect().left)).join())")
+    b.check(len(set(lefts)) == 1, f"the closed lines' columns are aligned {set(lefts)}")
+    b.js(lines + ".forEach((d) => { if (d.open) d.querySelector('summary').click(); }); window.scrollTo(0, 0)")
+    b.check(b.until(lines + ".every((d) => !d.open)"), "all closed")
+    b.shot("devices")
+    b.js(lines + "[7].querySelector('summary').click()")
+    b.check(b.until(lines + "[7].textContent.includes('Periphery supply present')"), "a click opens the I/O module's settings")
+    b.js("window.box7 = " + lines + "[7]")
+    time.sleep(4)
+    b.check(b.js("return " + lines + "[7] === window.box7 && window.box7.open && !" + lines + "[0].open"), "it stays open over a refresh")
+    b.js(lines + "[7].scrollIntoView()")
+    b.shot("device-open")
+    b.open(URL + "?token=dev")
+    b.check(b.until(lines + ".length === 8 && " + lines + "[7].open && " + lines + "[7].textContent.includes('Module state')", timeout=10) and not b.js("return " + lines + "[0].open"), "and over a reload; the others stay closed")
+    b.until("(" + to + ") !== undefined")
+    b.js("(" + to + ").open = true")
+    b.until(row + " !== undefined", timeout=10)
     b.js("(" + to + ").scrollIntoView()")
     b.shot("machine")
     b.check(not b.js("return [...document.querySelectorAll('button, input, select')].filter((e) => e.offsetParent && !e.title && !(e.closest('[title]'))).map((e) => e.outerHTML.slice(0, 80))"), "every control has a hover hint (I/O bus)")

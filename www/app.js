@@ -51,8 +51,11 @@ function drawStatus(s) {
 // Changes that rebuild the bus (ENI, module, data file) restart the simulated master: asked first (UI.confirmWrite).
 
 const RESTART = "The simulated bus restarts: MOTION and the PLC see the EtherCAT master go away for a moment.";
-const busHost = h("div"), deviceHost = h("div"), modulesHost = h("div");
-let busData = null, openDevice = null;
+const busHost = h("div"), devicesHost = h("div", { class: "devices" }), modulesHost = h("div");
+let busData = null;
+const deviceBoxes = new Map();                 // device name -> {box, line (the closed line's cells), body}
+const OPEN_KEY = "ecat-sim.devices.open";      // the open boxes, kept for the next visit
+const openDevices = new Set((() => { try { return JSON.parse(localStorage.getItem(OPEN_KEY)) || []; } catch (e) { return []; } })());
 
 function pickFiles(accept, multiple) {
   return new Promise((resolve) => {
@@ -186,27 +189,44 @@ function drawBus() {
     ["Process image", b.input_bytes !== undefined ? `inputs ${b.input_bytes} bytes, outputs ${b.output_bytes} bytes` : "–", "realtime_data/input and output, laid out like the real master"],
     ["Module host", m ? m.host : "–", "WebAssembly runtime for the device modules; native = all devices in one call per cycle"],
   ];
-  const devices = m ? m.devices : [];
-  const table = UI.table([
-    { label: "Pos", hint: "Position on the bus", get: (d) => d.position, num: true },
-    { label: "Address", hint: "EtherCAT address", get: (d) => d.address, num: true },
-    { label: "Name", hint: "Device name in the ENI", get: (d) => d.name, cls: "ui-wrap" },
-    { label: "Vendor / product", hint: "Identity in the ENI", get: (d) => `${hex(d.identity.vendorId)} / ${hex(d.identity.productCode)}`, cls: "ui-mono" },
-    { label: "Mailbox", hint: "Mailbox protocols in the ENI", get: (d) => d.protocols.join(", ") },
-    { label: "State", hint: "EtherCAT state of the device; change it in its Details", get: (d) => h("span", { class: d.al < master ? "bad" : null, title: d.al < master ? "Below the master's state" : "Follows the master" }, esmName(d.al)) },
-    { label: "Module", hint: "The module simulating the device", get: (d) => moduleChoice(d) },
-    { label: "Status", hint: "Whether the module runs", get: (d) => h("span", { class: d.status === "failed" ? "bad" : null, title: d.error || STATUS_HINT[d.status] || "" }, d.status + (d.error ? ": " + d.error : "")), cls: "ui-wrap" },
-    { label: "", hint: "The device's settings, data and what its module reports", get: (d) => button("Details", `Show ${d.name}'s settings, data files and state`, null, async () => { openDevice = d.name; drawDevice(); deviceHost.scrollIntoView({ behavior: "smooth" }); }) },
-  ], devices, { key: (d) => d.name, empty: "No devices in the ENI" });
-  busHost.replaceChildren(UI.settings(rows), h("h4", { title: "The devices of the ENI, in bus order" }, "Devices"), table);
-  drawDevice();
+  if (!UI.busy(busHost)) busHost.replaceChildren(UI.settings(rows));
+  drawDevices(m ? m.devices : [], master);
   drawModules();
 }
 
-async function drawDevice() {
-  const dev = openDevice && busData && (busData.modules.devices || []).find((d) => d.name === openDevice);
-  if (!dev) { deviceHost.replaceChildren(); return; }
-  if (UI.busy(deviceHost)) return;
+// One folding box per device, in bus order, closed at first. The boxes stay in the page between refreshes; only
+// their content is drawn again, and only while it is open and nothing in it is being edited.
+function drawDevices(devices, master) {
+  for (const [name, d] of deviceBoxes) if (!devices.some((x) => x.name === name)) { d.box.remove(); deviceBoxes.delete(name); }
+  devices.forEach((dev, i) => {
+    let d = deviceBoxes.get(dev.name);
+    if (!d) {
+      const line = h("span", { class: "dev-line" }), body = h("div");
+      const box = UI.section(line, body, { key: "dev." + dev.name, open: openDevices.has(dev.name) });
+      box.addEventListener("toggle", () => {
+        if (box.open) openDevices.add(dev.name); else openDevices.delete(dev.name);
+        try { localStorage.setItem(OPEN_KEY, JSON.stringify([...openDevices])); } catch (e) { /* private window */ }
+        if (box.open) drawDevice(dev.name);
+      });
+      d = { box, line, body };
+      deviceBoxes.set(dev.name, d);
+    }
+    if (devicesHost.children[i] !== d.box) devicesHost.insertBefore(d.box, devicesHost.children[i] || null);
+    d.line.replaceChildren(
+      h("span", { title: "Position on the bus" }, String(dev.position)),
+      h("span", { class: "dev-name", title: "Device name in the ENI" }, dev.name),
+      h("span", { title: "The module simulating the device" }, dev.module || "–"),
+      h("span", { class: dev.al < master ? "bad" : null, title: "EtherCAT state: " + (dev.al < master ? "below the master's state" : "follows the master") }, esmName(dev.al)),
+      h("span", { class: dev.status === "failed" ? "bad" : null, title: dev.error || STATUS_HINT[dev.status] || "" }, dev.status + (dev.error ? ": " + dev.error : "")));
+    if (d.box.open) drawDevice(dev.name);
+  });
+  if (!devices.length) devicesHost.replaceChildren(h("p", { class: "hint" }, "No devices in the ENI"));
+  else devicesHost.querySelectorAll(":scope > p").forEach((x) => x.remove());
+}
+
+async function drawDevice(name) {
+  const d = deviceBoxes.get(name), dev = busData && (busData.modules.devices || []).find((x) => x.name === name);
+  if (!d || !dev || UI.busy(d.body)) return;
   const mod = dev.module ? moduleOf(dev) : null;
   const parts = [];
   const settings = (mod ? mod.settings : []).map((s) => {
@@ -226,7 +246,10 @@ async function drawDevice() {
   const masterAl = (ESM.find((e) => e[0] === busData.bus.state) || ["", 3])[1];
   parts.push(UI.settings([
     ["EtherCAT state", stateButtons(dev.al, (key, label, al) => deviceEsm(dev, key, label, al), masterAl), "This device only, never above the master's state; the master's next state change takes it along again"],
-    ["Module", dev.module || "none", dev.error || STATUS_HINT[dev.status] || dev.status],
+    ["Module", moduleChoice(dev), (dev.module ? dev.module + ", " : "") + (dev.error || STATUS_HINT[dev.status] || dev.status)],
+    ["EtherCAT address", String(dev.address), "From the ENI"],
+    ["Vendor / product", `${hex(dev.identity.vendorId)} / ${hex(dev.identity.productCode)}`, "Identity in the ENI"],
+    ["Mailbox", dev.protocols.join(", ") || "none", "Mailbox protocols in the ENI"],
     ...settings, ...data,
   ]));
   if (dev.net && dev.net.length) {
@@ -252,8 +275,7 @@ async function drawDevice() {
       UI.settings(Object.entries(state).map(([k, v]) => [k, typeof v === "object" ? JSON.stringify(v) : String(v), ""])));
   }
   if (dev.log && dev.log.length) parts.push(h("h4", { title: "The module's last log lines" }, "Module log"), h("pre", { class: "ui-wrap" }, dev.log.join("\n")));
-  deviceHost.replaceChildren(UI.section(`Device ${dev.position}: ${dev.name}`, h("div", {}, ...parts), {
-    key: "device", buttons: [button("Close", "Hide the device details", "close", async () => { openDevice = null; drawDevice(); })] }));
+  if (!UI.busy(d.body)) d.body.replaceChildren(...parts);       // someone may have started typing meanwhile
 }
 
 function drawModules() {
@@ -270,15 +292,15 @@ function drawModules() {
 
 async function loadBus() {
   busData = await api("GET", "/bus");
-  if (!UI.busy(busHost)) drawBus();
+  drawBus();
   if (window.dcBusChanged) dcBusChanged();        // driveconnect.js (loaded after this file)
 }
 
-$("bus").replaceChildren(UI.section("Bus", busHost, { key: "bus", buttons: [
+$("bus").replaceChildren(UI.section("Bus", h("div", {}, busHost, h("h4", { title: "The devices of the ENI, in bus order; click one to open it" }, "Devices"), devicesHost), { key: "bus", buttons: [
   button("Upload ENI", "Simulate the bus of an ENI file (pick the .xml, and its .ini with it); kept in the active configuration", "upload", uploadEni),
   button("Configured bus", "Simulate the bus of the active configuration: the ENI the EtherCAT master would run (downloaded by I/O Engineering)", "folder", () => busSource("configuration")),
   button("Built-in bus", "Simulate the bus built into the app (X3 .22 with the XCS2); the configured ENI is not touched", "undo", () => busSource("builtin")),
-] }), deviceHost);
+] }));
 $("modules").replaceChildren(UI.section("Device modules", modulesHost, { key: "modules", buttons: [
   button("Upload module", "Install a device module (.ecsm); it replaces an installed module of the same name", "upload", uploadModule),
 ] }));

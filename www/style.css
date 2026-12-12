@@ -14,3 +14,10 @@ h4 { margin: 12px 0 4px; }
 .esm { display: flex; gap: 8px; flex-wrap: wrap; }
 .esm .ui-btn { width: 6.5em; }
 .esm .ui-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+/* one folding box per device; the closed lines share their column widths */
+.devices details.ui-sec { margin: 0 0 6px; }
+.devices .ui-sec-title { flex: 1; min-width: 0; }
+.dev-line { display: grid; grid-template-columns: 2em minmax(12em, 2fr) minmax(8em, 1fr) 5.5em minmax(8em, 1.5fr); gap: 12px; align-items: baseline; font-size: 14px; }
+.dev-line > span { overflow-wrap: anywhere; }
+.dev-name { font-weight: 600; }
+@media (max-width: 700px) { .dev-line { grid-template-columns: 2em 1fr 5.5em; } .dev-line > :nth-child(3), .dev-line > :nth-child(5) { display: none; } }
