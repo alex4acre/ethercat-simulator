@@ -542,6 +542,15 @@ modules in separate processes with restricted rights, with less isolation. This 
    the app sets the cycle time at every registration, and an empty `ecatsim` can stay in the task list, without effect.
    Priority, CPU core and cycle time are the task's own settings (ctrlX Scheduler page); the app gives the defaults when
    it registers. To check on a ctrlX: `ecatsim` on the same core as ctrlXAutomation, else it doesn't run after it.
+   **On the X3 (0.5.4, 2026-12-12) this fails.** (a) "Can't set task priority for remote callable" (081F00A0/0C7B5012,
+   sys_nice denied): the callable runs without realtime priority, its run time is 68 us on average but 3.3 ms at the
+   longest, and the watchdog tripped after 21 s. (b) max-consecutive-errors 1 makes the scheduler *cancel* the task at
+   the second missed cycle; that raises 081F6042, class F6 whatever our error class: all axes to ERRORSTOP, and no axis
+   reset until the error is confirmed. (c) A cancelled task stays in SERVICE, also after registering again; the page then
+   says "watchdog on" although the task never runs. A higher limit might avoid (b); untested, as the cancelled task
+   did not run again. Use a fixed cycle time (own timer) with 0.5.4.
+   Alternative, not built: no callable at all. The scheduler publishes the counter and start-time of ctrlXAutomation in
+   realtime memory (`scheduler/tasks/ctrlXAutomation/info/common-data-rt/data`); the own timer can follow it.
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.
