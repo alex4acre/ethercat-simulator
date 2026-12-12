@@ -1,6 +1,6 @@
 name: ecat-sim
 title: EtherCAT Simulator
-version: 0.6.0
+version: 0.6.1
 summary: Stands in for the EtherCAT master's Data Layer tree and logs every access
 description: |
   Stands in for the EtherCAT master's Data Layer tree and logs every access.

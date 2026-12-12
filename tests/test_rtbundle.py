@@ -2,6 +2,7 @@
 
 """The app's side of the realtime bundle (app/rtbundle.py) against a stand-in that answers like native/bundle/rt.cpp."""
 
+import os
 import struct
 import unittest
 
@@ -91,6 +92,28 @@ class RtBundleTest(unittest.TestCase):
         with self.assertRaises(rtbundle.ModuleError):
             self.check(session=2)
         self.assertTrue(self.n.lost)
+
+    def test_the_area_nodes_are_the_librarys(self):
+        """The recording has the real master's map and info nodes: served by the app, MOTION read the recorded map
+        (0.6.0 on the X3: DL_RT_INVALIDMEMORYMAP)."""
+        from app.recording import Recording
+        from app.sim import RT, Sim
+        data = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "data", "master.jsonl")
+        sim = Sim(Recording(data), None)
+        self.assertIn(RT + "input/map", sim.nodes)
+        sim.rec.types = {}
+        n, paths, areas = self.n, [], []
+        n.sim, n.areas, n.type_variants, n.Result = sim, {}, {}, type("R", (), {"OK": 0})
+        n.status.update(types=0, nodes=0, areas={})
+        n._register = lambda p: paths.append(p) or 0
+        n._run = lambda: None
+        self.rt.call = lambda op, data=b"": areas.append(op)
+        for a in sim.areas.values():
+            a["map_fbs"] = b"map"
+        n.start()
+        self.assertEqual(areas, [7] * len(sim.areas))
+        self.assertIn(RT + "input/data", paths)
+        self.assertFalse([p for p in paths if p.startswith((RT + "input/map", RT + "input/info", RT + "output/map", RT + "output/info"))])
 
     def test_patches(self):
         self.assertEqual(patches(b"abcdef", b"aXXdeY"), [(1, b"XX"), (5, b"Y")])

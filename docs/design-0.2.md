@@ -496,6 +496,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.5.3 | soe-servo 1.3.1: status word bit 0 toggles every cycle (§12 point 3) |
 | 0.5.4 | bus cycle started by the ctrlX scheduler (own task `ecatsim` with a watchdog, helper program), cycle time follows ctrlXAutomation (§12 point 3b) |
 | 0.6.0 | the devices run in a realtime bundle in the Automation Core, in the scheduler task `ecatsim` (§12 point 3b); the 0.5.4 helper is gone |
+| 0.6.1 | 0.6.0 also served the recorded `map` and `info` nodes of the areas, so MOTION got the wrong map with any bus other than the recorded one |
 | later | CoE for I/O devices; cia402 |
 
 ## 12. Open points

@@ -249,7 +249,7 @@ class Nodes(dlnodes.DlNodes):
         self._next_try = 0.0
         self.status.update(trigger="stopped", trigger_error="", watchdog="", avg_us=0, max_us=0)
 
-    def _areas(self):
+    def _create_areas(self):
         for k, a in self.sim.areas.items():
             m = a.get("map_fbs") or fbs.memory_map(a["map_json"])
             rt.call(7, bytes([AREAS.index(k)]) + blob(a["base"].encode()) + struct.pack("<II", a["size"], a["revision"]) +
@@ -257,14 +257,7 @@ class Nodes(dlnodes.DlNodes):
             self.status["areas"][k] = f"{a['size']} bytes, {len(a['vars'])} variables"
             self.areas[k] = a
 
-    def start(self):
-        areas, self.sim.areas = self.sim.areas, {}
-        try:
-            super().start()                      # types and nodes; no areas, no thread
-        finally:
-            self.sim.areas = areas
-        self._areas()
-        self.log(f"Realtime areas of the bundle: {self.status['areas']}")
+    def _run(self):                              # the areas exist now
         if self.sim.devices and self.sim.devices.loop:
             self.sim.devices.loop.install()
         if self.sim.drives:

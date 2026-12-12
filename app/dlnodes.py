@@ -54,6 +54,14 @@ class DlNodes:
                 self.log(f"type {address}: {r.name}")
         for path in self.sim.served_paths():
             self._register(path)
+        self._create_areas()
+        r = self._register(CATCH_ALL)
+        self.status["catch_all"] = "registered" if r == self.Result.OK else r.name
+        self.log(f"Serving {self.status['types']} types, {self.status['nodes']} nodes, realtime areas: "
+                 f"{self.status['areas']}, catch-all: {self.status['catch_all']}")
+        self._run()
+
+    def _create_areas(self):
         for k, a in self.sim.areas.items():
             try:
                 map_fbs = a.get("map_fbs") or fbs.memory_map(a["map_json"])
@@ -63,10 +71,8 @@ class DlNodes:
             except Exception as e:
                 self.status["areas"][k] = f"not created: {e}"
                 self.log(str(e))
-        r = self._register(CATCH_ALL)
-        self.status["catch_all"] = "registered" if r == self.Result.OK else r.name
-        self.log(f"Serving {self.status['types']} types, {self.status['nodes']} nodes, realtime areas: "
-                 f"{self.status['areas']}, catch-all: {self.status['catch_all']}")
+
+    def _run(self):
         if self.areas:
             self._thread = threading.Thread(target=self._cycle, name="rt", daemon=True)
             self._thread.start()
