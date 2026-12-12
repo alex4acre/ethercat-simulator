@@ -551,6 +551,17 @@ modules in separate processes with restricted rights, with less isolation. This 
    did not run again. Use a fixed cycle time (own timer) with 0.5.4.
    Alternative, not built: no callable at all. The scheduler publishes the counter and start-time of ctrlXAutomation in
    realtime memory (`scheduler/tasks/ctrlXAutomation/info/common-data-rt/data`); the own timer can follow it.
+   **Trial: the bus cycle as a bundle (2026-12-12, branch trial/bundle, PC bench only, real Automation Core + MOTION).**
+   Rexroth's realtime SDK (com.boschrexroth.sdk.control.rt 4.6.4): a callable from a Celix bundle runs in the scheduler's own
+   task, so it has the priority a remote callable needs process-control for. `native/bundle/rt.cpp` owns the realtime areas
+   and runs the modules with wasmtime's runtime without compiler (bundle 1.6 MB); `app/rtbundle.py` compiles the modules and
+   does everything else over one node (`ecat-sim-rt/call`). Results, moving axis: old position seen in 0.2 % of the cycles
+   at 4 ms and ~1 % at 2 ms (own timer 15-31 %); 14-17 us per cycle for one drive. App frozen or killed while moving: the
+   axis goes on, Service/Operating works. Endless loop, memory fault, recursion, traps in a module: that device stops, the
+   rest goes on. 20 000 random requests: none did harm. Steady parameter reads: 52 of 4540 cycles kept the last inputs.
+   To do before it ships: no memory growth inside the cycle (took 11 ms), page and cycle time with the bundle, snap with
+   both parts, recovery when the Automation Core restarts. Untested: arm64, watchdog trips, run time and first install on
+   a controller.
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.

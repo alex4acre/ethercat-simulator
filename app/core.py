@@ -152,10 +152,14 @@ class Core:
 
     def serve(self, system, provider):
         """Publish the simulated master on the Data Layer."""
+        from app import rtbundle
         from app.dlnodes import DlNodes
+        if rtbundle.rt:
+            DlNodes = rtbundle.Nodes
         self._served_on = (system, provider)
         self.dl = DlNodes(self.sim, system, provider, log=self.log, cycle_ms=self.update_cycle()["ms"],
                           tick=self.tick, use_tick=self.config["cycle_ms"] is None)
+        self.dl.bus = self.bus
         self.dl.start()
 
     def update_config(self, changes: dict) -> dict:

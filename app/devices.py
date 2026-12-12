@@ -20,7 +20,7 @@ import glob
 import json
 import os
 
-from app import devnet, machine, wasmhost
+from app import devnet, machine, rtbundle, wasmhost
 
 STATES = {"INIT": 1, "PREOP": 2, "SAFEOP": 4, "OP": 8}
 UP = [1, 2, 4, 8]
@@ -77,7 +77,7 @@ class DeviceSet:
         cache = cache_dir or os.path.join(os.environ.get("SNAP_COMMON") or os.path.expanduser("~/.cache"),
                                           "ecat-sim-compiled")
         try:
-            self.host = wasmhost.Host(cache)
+            self.host = (rtbundle if rtbundle.rt else wasmhost).Host(cache)
         except Exception as e:
             self.error = f"WebAssembly host: {e}"
             return
@@ -196,7 +196,7 @@ class DeviceSet:
                 del run.log[:-200]
                 self.log(f"{run.device.name}: {text}")
             try:
-                run.inst = wasmhost.Instance(self.host, run.pkg, module_log)
+                run.inst = (rtbundle if rtbundle.rt else wasmhost).Instance(self.host, run.pkg, module_log)
                 out_off, out_len, _ = self._slice(d, "out")
                 in_off, in_len, _ = self._slice(d, "in")
                 current = bytes(self.images.get("input", b""))[in_off:in_off + in_len]
@@ -212,7 +212,7 @@ class DeviceSet:
             self.areas, offs = machine.areas([(run.device.name, run.inst.terms) for run, _, _ in loop_devices])
             for k, a in self.areas.items():
                 self.images[k] = bytearray(a["size"])
-            self.loop = wasmhost.CycleLoop(
+            self.loop = (rtbundle.Loop if rtbundle.rt else wasmhost.CycleLoop)(
                 self.host, [(run.inst, o, i, f, t) for (run, o, i), f, t in zip(loop_devices, offs["from"], offs["to"])],
                 self.images["output"], self.images["input"], self.bus.cycle_us,
                 self.images.get("from_devices"), self.images.get("to_devices"))

@@ -19,6 +19,7 @@ import os
 import app
 from app import web
 from app.core import Core
+from app import rtbundle
 from app.fake import FakeBus, demo_accesses
 from app.framework.runtime import Runtime
 
@@ -33,6 +34,8 @@ def main():
     dl = rt.start_datalayer(fake=FakeBus)
     rt.at_stop(dl.close)
 
+    if os.environ.get("ECAT_SIM_RT") and dl.provider is not None:     # trial: the realtime bundle (app/rtbundle.py)
+        rt.at_stop(rtbundle.connect(dl.system).close)
     recording = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "master.jsonl")
     core = Core(data_dir, dl.bus, recording, rt.common_dir("logs"), log=rt.log)
     rt.at_stop(core.stop)
@@ -42,7 +45,8 @@ def main():
         registry = NodeRegistry(dl.provider, app.NAME, log=rt.log)
         register(registry, core)
         rt.at_stop(registry.clear)
-        core.start_trigger()
+        if not rtbundle.rt:
+            core.start_trigger()
         core.serve(dl.system, dl.provider)
     elif rt.fake:
         demo_accesses(core.sim)
