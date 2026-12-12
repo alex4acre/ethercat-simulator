@@ -494,6 +494,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.3.0 | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
 | 0.5.0 | generic-io 1.0.0, terminals as realtime areas for the PLC (§4.7), soe-servo 1.3.0 |
 | 0.5.3 | soe-servo 1.3.1: status word bit 0 toggles every cycle (§12 point 3) |
+| 0.5.4 | bus cycle started by the ctrlX scheduler (own task `ecatsim` with a watchdog, helper program), cycle time follows ctrlXAutomation (§12 point 3b) |
 | next | the cycle time follows the scheduler (`cycle_ms` null), warning when a set one differs |
 | later | CoE for I/O devices; cia402 |
 
