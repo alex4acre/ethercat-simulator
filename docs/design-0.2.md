@@ -493,6 +493,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | later | physics in soe-servo |
 | 0.3.0 | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
 | 0.5.0 | generic-io 1.0.0, terminals as realtime areas for the PLC (§4.7), soe-servo 1.3.0 |
+| module only | soe-servo 1.3.1: status word bit 0 toggles every cycle (§12 point 3) |
 | later | CoE for I/O devices; cia402 |
 
 ## 12. Open points
@@ -514,8 +515,9 @@ modules in separate processes with restricted rights, with less isolation. This 
    - minimum and maximum are 8 bytes, filled up with 0;
    - names and units are UTF-8 (SoE: the .par's own character set).
 2. **MOTION's reaction to a failed device** (§3.5): observe it on .22.
-3. **The status word bit 0 toggle** of the real XCS2 (0x8800/0x8801) is not understood. MOTION didn't need it in
-   0.1.2.
+3. **The status word bit 0 toggle** of the real XCS2 (0x8800/0x8801) is not understood. MOTION on the X3 doesn't need
+   it (0 invalid AT telegrams without it). soe-servo 1.3.1 toggles it every cycle, to try against MOTION's "invalid AT
+   telegrams in a row" fault on a COREvirtual; that the real drive toggles it every cycle is an assumption.
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.

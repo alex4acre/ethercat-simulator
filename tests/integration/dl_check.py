@@ -291,7 +291,20 @@ def main():
         check(r == 0, f"open input area as a user ({r})")
         time.sleep(0.1)
         r, data = user_access(lib, user, a_in["revision"], a_in["size"])
-        check(r == 0 and data == core.sim.image("input"), f"user reads the input image ({r})")
+        sw_vars = [v for n, v in a_in["vars"].items() if n.endswith("AT.Servodrive_profile_Status_word")]
+        from app import shm
+
+        def still(image):                           # without the status words' bit 0, which toggles every cycle
+            b = bytearray(image)
+            for v in sw_vars:
+                shm.put(b, v, shm.get(b, v) & ~1)
+            return bytes(b)
+        check(r == 0 and still(data) == still(core.sim.image("input")), f"user reads the input image ({r})")
+        bits = set()
+        for _ in range(60):
+            bits.add(shm.get(user_access(lib, user, a_in["revision"], a_in["size"])[1], sw_vars[0]) & 1)
+            time.sleep(0.003)
+        check(bits == {0, 1}, f"user sees status word bit 0 toggle ({sorted(bits)})")
         core.sim.write(RT + "input/data/Master/States.Current", 4)
         time.sleep(0.1)
         r, data = user_access(lib, user, a_in["revision"], a_in["size"])

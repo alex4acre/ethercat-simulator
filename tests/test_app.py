@@ -220,6 +220,14 @@ class SimWithModulesTest(SimTest):
         self.sim.close()
         self.cache.cleanup()
 
+    def test_status_word_bit_0_toggles_every_cycle(self):
+        sw = next(v for n, v in self.sim.areas["input"]["vars"].items() if n.endswith("AT.Servodrive_profile_Status_word"))
+        words = []
+        for _ in range(20):
+            self.sim.cycle()
+            words.append(shm.get(self.sim.image("input"), sw))
+        self.assertTrue(all((a ^ b) == 1 for a, b in zip(words, words[1:])), [hex(w) for w in words])
+
     def test_module_answers_soe(self):
         a = self.sim.read(SOE, soe_req(76))
         self.assertIn("(module)", a.note)
@@ -365,7 +373,7 @@ class BusWebTest(WebTest):
         self.assertEqual(s, 200)
         self.assertTrue(b["bus"]["source"].startswith("built-in"), b["bus"]["source"])
         dev = b["modules"]["devices"][0]
-        self.assertEqual((dev["module"], dev["status"]), ("soe-servo 1.3.0", "running"))
+        self.assertEqual((dev["module"], dev["status"]), ("soe-servo 1.3.1", "running"))
         self.assertEqual(dev["data"], {"par": "par.par"})
 
         s, d = self.call("PATCH", "/devices/ctrlX_DRIVE_XCS2_F_H_SoE_", {"settings": {"command_ms": 20}})
@@ -378,9 +386,9 @@ class BusWebTest(WebTest):
         s, d = self.raw("PUT", "/devices/ctrlX_DRIVE_XCS2_F_H_SoE_/data/par?file=x.txt", b"nope")
         self.assertEqual(s, 400)
 
-        with open(os.path.join(ROOT, "app", "data", "modules", "soe-servo-1.3.0.ecsm"), "rb") as f:
+        with open(os.path.join(ROOT, "app", "data", "modules", "soe-servo-1.3.1.ecsm"), "rb") as f:
             s, d = self.raw("PUT", "/modules", f.read())
-        self.assertEqual((s, d), (200, {"name": "soe-servo", "version": "1.3.0"}))
+        self.assertEqual((s, d), (200, {"name": "soe-servo", "version": "1.3.1"}))
         s, d = self.raw("PUT", "/modules", b"not a zip")
         self.assertEqual(s, 400)
 

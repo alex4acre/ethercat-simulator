@@ -9,7 +9,8 @@
 //     7 in process -> 3 executed after command_ms (change bit S-0-0135 bit 5 set), 5 interrupted, 0 cleared
 //   control word S-0-0134: bit 15 Drive On, 14 enable, 13 Halt (0 = halt), bits 8/9/11 operation mode
 //   status word S-0-0135: bits 15/14 = 10 Ab / 11 AF, bits 10-8 actual mode, bit 5 change bit, bit 3 follows
-//     command values; bits 12/11 (class 2/3) kept as they were at start
+//     command values; bits 12/11 (class 2/3) kept as they were at start; bit 0 toggles every cycle (the real XCS2
+//     shows 0x8800/0x8801; not in the manual for this profile, every cycle is an assumption)
 //   physics off: actual position = command position while following, actual velocity = commanded velocity,
 //     torque from the machine side; diagnostic number A0012 (Ab) / A0010 (halt) / A0102 (position control), coded 0xC00A....
 //   live parameters: what the last cycle used and produced answers instead of the .par value (Servo::live)
@@ -558,6 +559,7 @@ impl Device for Servo {
         let af = on && enable;
         let mut sw = self.kept_bits | if af { 0xC000 } else { 0x8000 };
         sw |= ((cw >> 8) & 3) << 8 | ((cw >> 11) & 1) << 10;
+        sw |= (self.cycles & 1) as i64; // fresh data: a master can see a repeated telegram
         if self.change_bit {
             sw |= 0x20;
         }
