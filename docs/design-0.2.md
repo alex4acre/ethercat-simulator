@@ -571,6 +571,14 @@ modules in separate processes with restricted rights, with less isolation. This 
    - Automation Core restarted (the bundle's session number changed) or the bundle starts later than the app: the bus is
      built again there. Without the bundle: own timer, the page gives the reason.
    - A crash in the bundle is a crash of the Automation Core. Modules can't cause one (no signal handlers, explicit checks).
+   **0.6.1 on the X3 (2026-12-12, 3 drives + I/O, 4 ms):** 54 us per cycle on average, 218 us at the longest (0.5.4: 3326),
+   250.0 cycles/s, no missed time slot, no invalid telegram, `ecatsim` on the same core as ctrlXAutomation, Service/Operating
+   works. Axis_1 jogged +-100 mm and continuously with an abort at 0.1 m/s: exact end positions, no skipped cycle. Cycles in
+   which the app was exchanging data and the last values stayed: below 0.01 %. Not tested there: every cycle of a moving
+   axis (only polled), several axes, synchronized motion, 2 ms.
+   The first installation restarts the Automation Core. It left 081F60B0 (shutdown error) and 081F0042; the axes could not
+   reset until the errors were confirmed (`diagnosis/confirm/all-errors`), then Service and Operating. The update from
+   0.6.0 to 0.6.1 did not restart it.
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.

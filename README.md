@@ -57,6 +57,7 @@ so no SoE/CoE and no DRIVE Connect. soe-servo 1.2.0 also shows the limits of bit
 **0.6.0: run by the ctrlX scheduler.** The simulated devices and the realtime areas are in a realtime bundle that the
 Automation Core loads from this snap; the scheduler runs it in the task `ecatsim`, after MOTION's `ctrlXAutomation`. The
 first installation of a version with the bundle restarts the Automation Core (MOTION, PLC): install it with the axes off.
+If the axes can't reset afterwards, confirm the errors and switch to Service and back to Operating.
 "Status" on the page shows the run time, whether the task runs, and the reason if the app falls back to its own timer.
 
 **0.5.0: I/O and the machine side.** New module `generic-io`: any Rexroth I/O device in the ENI, with whatever channels
