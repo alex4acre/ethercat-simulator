@@ -50,6 +50,51 @@ try:
     b.check(len(set(round(w) for w in widths)) == 1, f"bus buttons all one width {widths}")
     b.js("window.scrollTo(0, 0)")
     b.shot("bus")
+    # DRIVE Connect section, against a stand-in for its folder (WebDAV), drive list and scan
+    b.check(b.until("document.querySelector('#driveconnect').textContent.includes('unknown')"), "without DRIVE Connect: status unknown, with the reason")
+    b.js("const e = document.createElement('script'); e.textContent = arguments[0]; document.head.appendChild(e)", """
+const real = window.fetch, dav = '/solutions/webdav/appdata/DRIVEConnect/connections/', nodes = '/automation/api/v2/nodes/';
+const m = window.mock = { files: { 'browse_eoe0.json': '[]', 'ecat-sim-1009-Gone.json': '[]' }, listed: [], calls: [], mute: false };
+const json = (v) => new Response(JSON.stringify({ type: 'arstring', value: v }), { status: 200 });
+window.fetch = async (url, o = {}) => {
+  const path = String(url), method = o.method || 'GET';
+  if (path.startsWith(dav)) {
+    const n = decodeURIComponent(path.slice(dav.length));
+    m.calls.push(method + ' ' + n);
+    if (method === 'PROPFIND') return new Response('<D:multistatus xmlns:D="DAV:"><D:response><D:href>' + dav + '</D:href></D:response>' + Object.keys(m.files).map((f) => '<D:response><D:href>' + dav + encodeURIComponent(f) + '</D:href></D:response>').join('') + '</D:multistatus>', { status: 207 });
+    if (method === 'PUT') { m.files[n] = o.body; return new Response('', { status: 201 }); }
+    if (method === 'DELETE') { delete m.files[n]; return new Response(null, { status: 204 }); }
+  }
+  if (path.startsWith(nodes)) {
+    const n = path.slice(nodes.length);
+    if (n === 'drive/config/connections-to-drives' && method === 'PUT') {
+      m.calls.push('scan ' + (o.body === undefined));
+      const now = m.mute ? [] : Object.values(m.files).flatMap((t) => JSON.parse(t)).map((c) => c.properties.serial);
+      setTimeout(() => { m.listed = now; }, 1500);
+      return json([]);
+    }
+    if (n.startsWith('devices/drives')) return json(m.listed);
+    if (n.startsWith('drive/config/last-failed')) return json(m.mute ? ['127.0.1.1'] : []);
+  }
+  return real(url, o);
+};
+dc.key = ''; dcBusChanged();""")
+    press = "[...document.querySelectorAll('#driveconnect button')].find((x) => x.textContent === '%s').click()"
+    table = "document.querySelector('#driveconnect tbody').textContent"
+    b.check(b.until(table + ".includes('not connected') && document.querySelector('#driveconnect').textContent.includes('ecat-sim-1009-Gone.json')"), "a drive DRIVE Connect doesn't know, and a leftover file")
+    b.js(press % "Connect")
+    b.check(b.until("document.querySelector('#driveconnect tbody td:last-child').textContent === 'connected'", timeout=15), "Connect: the drive is listed")
+    b.check(b.js("return Object.keys(mock.files).sort().join()") == "browse_eoe0.json,ecat-sim-1001-ctrlX_DRIVE_XCS2_F_H_SoE.json", "own file written, leftover deleted, DRIVE Connect's own file kept")
+    b.check(b.js("return mock.calls.includes('scan true')"), "the scan is written without a body")
+    b.js("document.querySelector('#driveconnect').scrollIntoView()")
+    b.shot("driveconnect")
+    b.js(press % "Remove")
+    b.check(b.until("document.querySelector('#driveconnect tbody td:last-child').textContent === 'not connected'", timeout=15), "Remove: the drive is gone")
+    b.check(b.js("return Object.keys(mock.files).join()") == "browse_eoe0.json", "only DRIVE Connect's own file is left")
+    b.js("mock.mute = true; " + press % "Connect")
+    b.check(b.until("document.querySelector('#driveconnect tbody td:last-child').textContent === 'not answering' && document.querySelector('#banner').textContent.includes('127.0.1.1')", timeout=20), "a drive that doesn't answer is reported")
+    widths = b.js("return [...document.querySelectorAll('#driveconnect .ui-sec-btns .ui-btn')].map((x) => x.getBoundingClientRect().width)")
+    b.check(len(set(round(w) for w in widths)) == 1, f"DRIVE Connect buttons one width {widths}")
     b.check(not b.js("return [...document.querySelectorAll('button, input, a.ui-btn')].filter((e) => e.offsetParent && !e.title && !(e.closest('[title]'))).map((e) => e.outerHTML.slice(0, 80))"), "every control has a hover hint")
 finally:
     b.close()

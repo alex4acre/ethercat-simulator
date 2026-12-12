@@ -236,6 +236,7 @@ function drawModules() {
 async function loadBus() {
   busData = await api("GET", "/bus");
   if (!UI.busy(busHost)) drawBus();
+  if (window.dcBusChanged) dcBusChanged();        // driveconnect.js (loaded after this file)
 }
 
 $("bus").replaceChildren(UI.section("Bus", busHost, { key: "bus", buttons: [

@@ -38,10 +38,15 @@ XCS2). "Built-in bus" forces the built-in one; "Configured bus" goes back.
 protocol DRIVE Connect uses for real drives (TCP 35021). Each device gets its own address on the ctrlX's loopback
 (position 0 = `127.0.1.1`), so it isn't reachable from the network: S/IP has no login. Reads and writes work on the
 drive's parameters, and S-0-0051, S-0-0135 and the other values DRIVE Connect polls are live. The device's Details show the
-address and a connection file for DRIVE Connect (Download). ecat-sim doesn't write into DRIVE Connect's folder.
-Put the file there only while the simulator runs: an entry nobody answers blocked DRIVE Connect's drive list for about
+address and a connection file for DRIVE Connect (Download). Put it there only while the simulator runs: an entry nobody answers blocked DRIVE Connect's drive list for about
 8 minutes (seen 2026-12-11), real drives included. Tested on the X3 on 2026-12-11 with two simulated drives; the protocol before that with
 `tools/sip_probe.py` on a VM.
+
+**0.3.1: section "DRIVE Connect" on the page** (`www/driveconnect.js`). **Connect** saves one connection file per simulated
+drive in DRIVE Connect's folder, deletes those of drives no longer on the bus, and starts DRIVE Connect's scan; the table
+shows which drives it lists. **Remove** deletes them and scans again: press it before going back to the real master. The
+page does this with the user's own ctrlX login and touches only files named `ecat-sim-*.json`. Press Connect again after
+adding a drive. Also built in: soe-servo 1.1.1 (units of UTF-8 .par files).
 
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
 the EtherCAT master app is NOT installed.
