@@ -310,7 +310,9 @@ between devices; it exposes the devices' terminals in realtime and the machine's
 - The native loop copies `to` in before each `cycle` and `from` out after it. After a state change `from` is copied
   too, because below SafeOp there are no cycles.
 - `app/machine.py` joins all devices into two areas (each device on an 8 byte boundary, names
-  `<device>/<terminal>`): `ecat-sim/realtime_data/from_devices` (type Input) and `to_devices` (type Output). The revision follows the layout.
+  `<device>/<terminal>`): `from_devices` (type Input, address
+  `fieldbuses/simulation/machine/instances/ecatsim/realtime_data/input`) and `to_devices` (type Output, `.../output`; 0.5.2,
+  before: `ecat-sim/realtime_data/...`). Address, names and references have the form of the master's areas. The revision follows the layout.
 - `to_devices`: the area's content replaces the simulator's copy whenever it changes. So values set through the nodes or
   the page stay until the PLC next changes something.
 

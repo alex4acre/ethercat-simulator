@@ -111,6 +111,7 @@ class Sim:
             self.devices = DeviceSet(self.master, self.images, data_dir, builtin_dir, log=app_log, cache_dir=cache_dir)
             self.areas.update(self.devices.areas)          # the machine side: from_devices, to_devices
             self.nodes.update({p: dict(n, kind="node", meta=None) for p, n in machine.nodes(self.areas).items()})
+            self._set_valid()
         self.drives = self._drives()      # bus position -> SoeDrive (0.1.2 behaviour, devices without a module)
 
     def _recorded_config(self, rpos) -> dict:
@@ -233,6 +234,9 @@ class Sim:
         node = self.nodes.get(path)
         if node is None:
             return Answer("INVALID_ADDRESS", note="not a recorded node")
+        area = next((k for k in machine.SIDES if k in self.areas and path == self.areas[k]["base"] + "/data"), None)
+        if area:
+            return Answer("OK", "simple", list(self.image(area)), vtype="ARRAY_UINT8", note=f"{self.areas[area]['size']} bytes")
         var = self._rt_var(path)
         if var is not None:
             area, v = var
@@ -368,7 +372,13 @@ class Sim:
         return self._json_answer(CONFIG_NODE, value, "writeType",
                                  f"ENI with {len(bus.devices)} devices saved; applied when the master goes to Op")
 
+    def _set_valid(self):
+        v = self.areas.get("from_devices", {}).get("vars", {}).get(machine.VALID)
+        if v:
+            shm.put(self.images["from_devices"], v, ESM[self.state["currentState"]] >= 4)
+
     def _set_master_vars(self):
+        self._set_valid()
         v = self.areas.get("input", {}).get("vars", {}) if hasattr(self, "areas") else {}
         for name in ("Master/States.Current", "Master/States.Requested"):
             if name in v:

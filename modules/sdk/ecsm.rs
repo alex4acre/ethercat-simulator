@@ -449,7 +449,7 @@ pub fn copy(src: &Var, from: &[u8], dst: &Var, to: &mut [u8]) {
 }
 
 /// The device's terminals: its machine side, which the core shows to the PLC and other apps as realtime data
-/// (ecat-sim/realtime_data/from_devices and to_devices). Declare them in init, return them from
+/// (app/machine.py: from_devices and to_devices). Declare them in init, return them from
 /// Device::terminals; the core copies `to` in before every cycle and `from` out after it.
 #[derive(Default)]
 pub struct Terminals {

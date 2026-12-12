@@ -7,14 +7,14 @@ import os
 import tempfile
 import unittest
 
-from app import shm, wasmhost
+from app import machine, shm, wasmhost
 from app.eni import Bus
 from app.sim import MASTER, Sim
 from tests.test_app import REC, ROOT
 
 DRIVE = "ctrlX_DRIVE_XCS2_F_H_SoE_"
 STATE = MASTER + "admin/fieldbus_status/master_state"
-NODE = "ecat-sim/realtime_data/"
+FROM, TO = machine.ADDRESS["from_devices"], machine.ADDRESS["to_devices"]
 
 
 def io_bus() -> Bus:
@@ -139,21 +139,39 @@ class MachineTest(unittest.TestCase):
 
     def test_nodes(self):
         paths = self.sim.served_paths()
-        base = NODE + "to_devices/data/XI112108/"
+        base = TO + "/data/XI112108/"
         self.assertIn(base + "In_Channel_1.Value", paths)
-        self.assertNotIn(NODE + "to_devices", paths)                           # the area itself: the library
-        self.assertEqual(self.sim.nodes[NODE + "from_devices/data"]["browse"],
-                         ["XI112108", "XI422202", "XI522001", DRIVE])
+        self.assertNotIn(TO, paths)                           # the area itself: the library
+        self.assertEqual(self.sim.nodes[FROM + "/data"]["browse"],
+                         ["Simulator", "XI112108", "XI422202", "XI522001", DRIVE])
         self.assertEqual(self.sim.write(base + "In_Channel_4.Value", True).result, "OK")
         self.sim.cycle()
         self.assertTrue(self.get("input", "XI112108/In_Channel_4.Value"))
         self.assertTrue(self.sim.read(MASTER + "realtime_data/input/data/XI112108/In_Channel_4.Value").value)
-        self.assertEqual(self.sim.nodes[NODE + f"from_devices/data/{DRIVE}/Position"]["vtype"], "FLOAT64")
-        self.assertEqual(self.sim.nodes[NODE + "from_devices/data/XI522001/Transmit_data.Value"]["vtype"], "ARRAY_UINT8")
-        self.assertFalse(self.sim.ops(NODE + f"from_devices/data/{DRIVE}/Position")["write"])
+        self.assertEqual(self.sim.nodes[FROM + f"/data/{DRIVE}/Position"]["vtype"], "FLOAT64")
+        self.assertEqual(self.sim.nodes[FROM + "/data/XI522001/Transmit_data.Value"]["vtype"], "ARRAY_UINT8")
+        self.assertFalse(self.sim.ops(FROM + f"/data/{DRIVE}/Position")["write"])
+
+    def test_shape_of_the_masters_areas(self):
+        """PLC Engineering makes modules from the EtherCAT master's areas: ours have the same form."""
+        self.assertEqual((FROM.rsplit("/", 2)[1:], TO.rsplit("/", 2)[1:]), (["realtime_data", "input"], ["realtime_data", "output"]))
+        master = self.sim.areas["input"]["vars"]["XI112108/In_Channel_1.Value"]["metadata"]
+        for area in ("from_devices", "to_devices"):
+            for v in self.sim.areas[area]["vars"].values():
+                refs = {r["type"]: r["targetAddress"] for r in v["metadata"]["references"]}
+                self.assertEqual(set(refs), {r["type"] for r in master["references"]})
+                self.assertEqual(refs["validRealtimeAddress"], FROM)
+                self.assertIn(refs["validRealtimeVariableNames"], self.sim.areas["from_devices"]["vars"])
+        self.assertEqual(self.sim.read(FROM + "/data").value, list(self.sim.image("from_devices")))
+
+    def test_valid(self):
+        for state, valid in (("op", True), ("safeop", True), ("preop", False), ("init", False), ("op", True)):
+            self.master(state)
+            self.sim.cycle()
+            self.assertEqual(self.get("from_devices", machine.VALID), valid, state)
 
     def test_values_that_do_not_fit(self):
-        base = NODE + "to_devices/data/"
+        base = TO + "/data/"
         for name, good, bad in ((f"{DRIVE}/Torque", 5, ["x", None, {"type": "double", "value": 5.0}, [1]]),
                                 ("XI190202/Channel_1_Sample_0.Value_0", 255, [256, -1, 1.5, "1", None, {"value": 1}]),
                                 ("XI112108/In_Channel_1.Value", True, ["false", None, {"type": "bool8", "value": False}])):

@@ -126,7 +126,7 @@ def check_machine(core, system, bus):
     """The machine side with I/O on the bus, as a PLC would use it: two more areas, opened as a memory user; a signal
     all the way there and back, and how long that takes."""
     from app import shm
-    from app.machine import BASE
+    from app.machine import ADDRESS, BASE
     folder = os.path.join(os.path.dirname(DATA), "..", "..", "recordings", "x3-22-1209")
     with open(os.path.join(folder, "master-22.xml"), "rb") as x, open(os.path.join(folder, "master-22.ini"), "rb") as i:
         eni = x.read()                       # one channel made a 2 bit field, as the analog input modules have them
@@ -139,11 +139,11 @@ def check_machine(core, system, bus):
     check(not st["rejected"] and all("not created" not in v for v in st["areas"].values()), f"I/O bus: areas {st['areas']}, refused nodes {st['rejected'][:3]}")
     a = core.sim.areas
     for k in ("from_devices", "to_devices"):
-        info, m = bus.read(BASE + k + "/info"), bus.read(BASE + k + "/map")
+        info, m = bus.read(ADDRESS[k] + "/info"), bus.read(ADDRESS[k] + "/map")
         check(info.get("sizeBytes") == a[k]["size"] and info.get("type") == ("Input" if k == "from_devices" else "Output")
               and len(m.get("variables", [])) == len(a[k]["vars"]), f"{k}: {info.get('type')}, {info.get('sizeBytes')} bytes, {len(m.get('variables', []))} variables")
     users = {}
-    for k, path in (("from", BASE + "from_devices"), ("to", BASE + "to_devices"), ("in", RT + "input"), ("out", RT + "output")):
+    for k, path in (("from", ADDRESS["from_devices"]), ("to", ADDRESS["to_devices"]), ("in", RT + "input"), ("out", RT + "output")):
         lib, users[k], r = open_user(system, path)
         check(r == 0, f"open {path} as a user ({r})")
     time.sleep(0.2)
@@ -179,7 +179,7 @@ def check_machine(core, system, bus):
         check(ok, f"I/O {k} through the simulator, 40 changes: " + (f"mean {sum(d) / len(d):.1f} ms, longest {max(d):.1f} ms (4 ms cycle)" if ok else str(d)))
     # the same signals as Data Layer nodes
     drive = "ctrlX_DRIVE_XCS2_F_H_SoE_"
-    to = BASE + "to_devices/data/"
+    to = ADDRESS["to_devices"] + "/data/"
     for name, values in (("XI112108/In_Channel_1.Value", (True, False, True, False)), ("XI190202/Channel_2_Sample_0.Value_0", (200, 0, 255)),
                          ("XI190202/Channel_1_Sample_0.Value_0", (3, 1, 0, 2)), (drive + "/Torque", (12.5, -3.0, 0.0, 7.0)),
                          ("XI522001/State.Receive_data_length", (30, 0)), ("XI522001/Receive_data.Value", (list(range(30)), [0] * 30))):
@@ -195,7 +195,7 @@ def check_machine(core, system, bus):
         check(r == Result.INVALID_VALUE, f"a text for a number is refused: {r.name}")
     except AttributeError as e:
         check(False, str(e))
-    node = BASE + "to_devices/data/XI112108/In_Channel_2.Value"
+    node = ADDRESS["to_devices"] + "/data/XI112108/In_Channel_2.Value"
     bus.write(node, True)
     time.sleep(0.05)
     check(bus.read(RT + "input/data/XI112108/In_Channel_2.Value") is True, "an input set through its Data Layer node")
@@ -203,13 +203,14 @@ def check_machine(core, system, bus):
     bus.write(node, False)
     time.sleep(0.05)
     check(bus.read(RT + "input/data/XI112108/In_Channel_2.Value") is False, "... and goes off again through the node")
-    v = bus.read(BASE + f"from_devices/data/{drive}/Position")
+    v = bus.read(ADDRESS["from_devices"] + f"/data/{drive}/Position")
     check(isinstance(v, float), f"the drive's position as a node: {v}")
-    row = next(x for x in bus.read(BASE + "from_devices/map")["variables"] if x["name"] == drive + "/Position")
+    row = next(x for x in bus.read(ADDRESS["from_devices"] + "/map")["variables"] if x["name"] == drive + "/Position")
     check((row.get("metadata") or {}).get("unit") == "mm", f"its row in the memory map: {row}")
-    v = bus.read(BASE + "from_devices/data/XI522001/Transmit_data.Value")
+    v = bus.read(ADDRESS["from_devices"] + "/data/XI522001/Transmit_data.Value")
     check(isinstance(v, list) and len(v) == 30, f"an array terminal as a node: {v}")
-    check({"from_devices", "to_devices"} <= set(bus.browse(BASE.rstrip("/"))), "browse ecat-sim/realtime_data")
+    check({"input", "output"} <= set(bus.browse(BASE.rstrip("/"))), f"browse {BASE}")
+    check(len(bus.read(ADDRESS["from_devices"] + "/data")) == a["from_devices"]["size"], "the data node gives all bytes")
     for u in users.values():
         lib.DLR_factoryCloseMemory(system.factory().get_handle(), u)
 

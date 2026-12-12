@@ -3,7 +3,7 @@
 // generic-io: an I/O device with whatever channels the ENI gives it, as an ecat-sim device module (ABI 1).
 //
 // Every output channel goes to the machine side as it is, every input channel comes from there (the terminals:
-// ecat-sim/realtime_data/from_devices and to_devices). No logic in between.
+// app/machine.py: from_devices and to_devices). No logic in between.
 //   Op: outputs and inputs work. SafeOp: inputs work, the outputs are off (0). Below SafeOp: outputs off, inputs keep
 //   their last values.
 // What the device says about itself is not a terminal: supply voltages and currents, "voltage ok", error and

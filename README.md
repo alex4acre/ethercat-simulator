@@ -56,18 +56,19 @@ so no SoE/CoE and no DRIVE Connect. soe-servo 1.2.0 also shows the limits of bit
 
 **0.5.0: I/O and the machine side.** New module `generic-io`: any Rexroth I/O device in the ENI, with whatever channels
 it has there. What is wired to the devices on a real machine is now realtime data of the app's own, for a PLC program
-(or any app) that simulates the machine:
+(or any app) that simulates the machine, below `fieldbuses/simulation/machine/instances/ecatsim/realtime_data` (0.5.2; the form of
+the master's address, so that PLC Engineering can make one module per device; 0.5.0 had them in `ecat-sim/realtime_data`):
 
 | Area | PLC | Contents |
 | --- | --- | --- |
-| `ecat-sim/realtime_data/from_devices` | reads | I/O output channels; per drive `Position`, `Velocity` (LREAL, units of its .par), `Enabled`, `Following` |
-| `ecat-sim/realtime_data/to_devices` | writes | I/O input channels; per drive `Torque` (LREAL, % as S-0-0084) |
+| `.../input` | reads | I/O output channels; per drive `Position`, `Velocity` (LREAL, units of its .par), `Enabled`, `Following` |
+| `.../output` | writes | I/O input channels; per drive `Torque` (LREAL, % as S-0-0084) |
 
-Output: machine program -> EtherCAT output -> simulated device -> `from_devices` -> simulation program. Input: simulation
-program -> `to_devices` -> simulated device -> EtherCAT input -> machine program. The simulator only carries the values;
+Output: machine program -> EtherCAT output -> simulated device -> `input` -> simulation program. Input: simulation
+program -> `output` -> simulated device -> EtherCAT input -> machine program. The simulator only carries the values;
 the logic is in the PLC. Names are `<device>/<channel>` as in the ENI; nothing has to be added to the ENI for them, and
-they change when the bus changes. Single values are also nodes (`.../from_devices/data/...`, `.../to_devices/data/...`)
-and on the page ("Machine side"). In SafeOp and below the outputs are off there. A device's own status (supply voltages,
+they change when the bus changes. Single values are also nodes (`.../input/data/...`, `.../output/data/...`). `Simulator/Valid` is on while process data is exchanged. They are also
+on the page ("Machine side"). In SafeOp and below the outputs are off there. A device's own status (supply voltages,
 `Periphery_voltage_ok`, `Error`, overload bits) is not wired: it reports a healthy device, or per its settings
 "Periphery supply present" and "Error". No CoE for I/O devices yet. Measured on the VM with the real library (4 ms cycle): output 7 ms, input
 4 ms on average; single values up to 49 ms while the VM was busy (the app's loop is not hard realtime).

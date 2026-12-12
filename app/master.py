@@ -254,14 +254,18 @@ class Master:
 
 def area_nodes(rt: str, rows: list, root=False) -> dict:
     """The nodes below <rt>/data for the rows of a memory map. The data node itself only gets its browse list (the
-    recording has the rest), with root=True it is a complete folder node."""
+    recording has the rest), with root=True it is a complete node."""
     base = rt + "/data"
 
     def folder(path):
         return {"path": path, "browse": set(), "refs": {"rtNode": rt}, "ops": _ops(browse=True),
                 "read_result": "INVALID_ADDRESS", "vtype": None,
                 "meta_json": _node_meta("Folder", _ops(browse=True), "", "", [], rt)}
-    out = {base: dict(folder(base), kind="node", meta=None) if root else {"browse": set()}}
+    out = {base: {"browse": set()}}
+    if root:                                  # as the memory owners' data node: readable (all bytes) and browsable
+        ops = _ops(read=True, browse=True)
+        out[base] = dict(folder(base), ops=ops, read_result="OK", vtype="ARRAY_UINT8", meta_json=_node_meta(
+            "Variable", ops, "Data of the memory node as byte array", "", [], rt))
     for row in rows:
         parts = row["name"].split("/")
         for i in range(len(parts) - 1):          # folders

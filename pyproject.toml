@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ecat-sim"
-version = "0.5.1"
+version = "0.5.2"
 description = "Stands in for the EtherCAT master's Data Layer tree and logs every access"
 requires-python = ">=3.10"
 dependencies = [

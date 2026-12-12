@@ -392,8 +392,8 @@ async function loadSummary() {
 
 // area -> [section title, what its values are, editable]
 const IMAGES = {
-  from_devices: ["Machine side: from the devices", "What the devices give the machine. Realtime data for the PLC (read): ecat-sim/realtime_data/from_devices"],
-  to_devices: ["Machine side: to the devices", "What the machine gives the devices. Realtime data for the PLC (write): ecat-sim/realtime_data/to_devices. Enter writes here too, until the PLC next changes a value", true],
+  from_devices: ["Machine side: from the devices", "What the devices give the machine. Realtime data for the PLC (read): fieldbuses/simulation/machine/instances/ecatsim/realtime_data/input"],
+  to_devices: ["Machine side: to the devices", "What the machine gives the devices. Realtime data for the PLC (write): fieldbuses/simulation/machine/instances/ecatsim/realtime_data/output. Enter writes here too, until the PLC next changes a value", true],
   input: ["Input process data", "What MOTION and the PLC read from the bus. Enter writes; an input with a terminal is set there, others may be overwritten by the device's module in the next cycle", true],
   output: ["Output process data", "What MOTION and the PLC wrote to the bus"],
 };
