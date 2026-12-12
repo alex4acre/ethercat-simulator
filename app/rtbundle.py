@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 
-"""Trial: the device modules and the bus cycle in the realtime bundle (native/bundle/rt.cpp) instead of this process.
+"""The device modules and the bus cycle in the realtime bundle (native/bundle/rt.cpp) instead of this process: the
+ctrlX scheduler runs them in the task "ecatsim", right after MOTION's. Without the bundle (development, or it isn't
+loaded yet) app/wasmhost.py and app/dlnodes.py do the same on an own timer.
 
   Rt         the requests to the bundle (one Data Layer node, bytes in and out)
   Host       compiles the modules here (the bundle has no compiler) and hands them over
@@ -11,22 +13,58 @@
 
 import ctypes
 import json
+import os
 import struct
 import threading
 import time
+from importlib.metadata import version
 
-from app import dlnodes, fbs, shm, wasmhost
+from app import dlnodes, fbs, wasmhost
 from app.wasmhost import CALL_FUEL, EXPORTS, NET_EXPORTS, ModuleError
 
 NODE = "ecat-sim-rt/call"
 AREAS = ("input", "output", "from_devices", "to_devices")
-rt = None                         # the connected Rt (set by connect())
+TASK = "ecatsim"                             # its task (rt.cpp)
+PROPERTIES = f"scheduler/tasks/{TASK}/properties"
+WATCHDOG = f"scheduler/tasks/{TASK}/watchdog"
+WATCHDOG_LIMIT = 1000                        # missed time slots in a row before the scheduler stops the task
+rt = None                                    # the connected Rt (connect()); None: no bundle
+error = "not on a ctrlX"                     # why not
+_candidate = None
 
 
-def connect(system):
-    global rt
-    rt = Rt(system)
-    return rt
+def connect(system, wait: float = 0) -> bool:
+    """Look for the bundle, up to wait seconds (it may start after the app)."""
+    global rt, error, _candidate
+    _candidate = _candidate or Rt(system)
+    end = time.monotonic() + wait
+    while not rt:
+        try:
+            _candidate.session = _candidate.stats()["session"]
+            rt, error = _candidate, ""
+        except ModuleError as e:
+            error = f"the realtime bundle doesn't answer ({e})"
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.2)
+    return True
+
+
+def close():
+    """When the app stops: the callable out of the scheduler, the client closed (before the Data Layer system stops)."""
+    global rt, _candidate
+    if rt:
+        try:
+            rt.call(1)
+            rt.call(10, struct.pack("<I", 0))
+            end = time.monotonic() + 5
+            while rt.stats()["sched"] == "busy" and time.monotonic() < end:
+                time.sleep(0.05)
+        except ModuleError:
+            pass
+    if _candidate:
+        _candidate.client.close()
+    rt = _candidate = None
 
 
 def blob(b: bytes) -> bytes:
@@ -39,18 +77,8 @@ class Rt:
         from ctrlxdatalayer.variant import Result, Variant
         self.Result, self.Variant = Result, Variant
         self.client = system.factory().create_client("ipc://")
-        end = time.monotonic() + 20
-        while not self.client.is_connected() and time.monotonic() < end:
-            time.sleep(0.05)
         self.lock = threading.Lock()
-        while True:                              # the bundle may start after the app
-            try:
-                self.stats()
-                break
-            except ModuleError:
-                if time.monotonic() > end:
-                    raise
-                time.sleep(0.2)
+        self.session = None                      # of the bundle's run the bus was built in
 
     def call(self, op: int, data: bytes = b"") -> bytes:
         from ctrlxdatalayer.clib import libcomm_datalayer as lib
@@ -64,9 +92,6 @@ class Rt:
         if not b or not b[0]:
             raise ModuleError(b[1:].decode(errors="replace") or "realtime bundle: no answer")
         return b[1:]
-
-    def close(self):
-        self.client.close()                      # before the Data Layer system stops
 
     def stats(self, again=False) -> dict:
         return json.loads(self.call(11, bytes([again]))[4:])
@@ -90,13 +115,12 @@ class Host(wasmhost.Host):
             f.argtypes, f.restype = [ctypes.c_void_p, kind], None
             f(ctypes.cast(cfg.ptr(), ctypes.c_void_p), value)
         self.engine = wasmtime.Engine(cfg)
-        import os
         self.cache_dir = cache_dir + "-rt"
         os.makedirs(self.cache_dir, exist_ok=True)
         self.compiled, self.ids = {}, {}
-        from importlib.metadata import version
         self.version = version("wasmtime")
         rt.call(1)                                # nothing left of an earlier run
+        rt.session = rt.stats()["session"]
 
     def module(self, pkg) -> int:
         if pkg.sha not in self.ids:
@@ -193,7 +217,7 @@ class Loop:
         return []
 
     def close(self):
-        rt.call(10, struct.pack("<I", 0))
+        pass                                     # Nodes.stop() did
 
 
 def patches(old: bytes, new: bytes) -> list:
@@ -212,16 +236,25 @@ def patches(old: bytes, new: bytes) -> list:
 
 
 class Nodes(dlnodes.DlNodes):
+    """Everything is prepared first (areas, modules, device table); the callable is offered to the scheduler last and
+    stays there while the app runs: registering during a state switch of the scheduler makes the switch fail."""
     SYNC = 0.05
-    _task_ms = None
-    bus = None                                   # the app's Data Layer client (core.serve)
+
+    def __init__(self, *args, bus=None, **kw):
+        super().__init__(*args, **kw)
+        self.bus = bus                           # the app's Data Layer client
+        self.lost = False                        # the automation core was restarted: core builds the bus again
+        self._task_us = None                     # what the task was set to
+        self._cycles = -1
+        self._next_try = 0.0
+        self.status.update(trigger="stopped", trigger_error="", watchdog="", avg_us=0, max_us=0)
 
     def _areas(self):
         for k, a in self.sim.areas.items():
             m = a.get("map_fbs") or fbs.memory_map(a["map_json"])
             rt.call(7, bytes([AREAS.index(k)]) + blob(a["base"].encode()) + struct.pack("<II", a["size"], a["revision"]) +
                     blob(bytes(m)) + blob(self.sim.image(k)))
-            self.status["areas"][k] = f"{a['size']} bytes, {len(a['vars'])} variables (realtime bundle)"
+            self.status["areas"][k] = f"{a['size']} bytes, {len(a['vars'])} variables"
             self.areas[k] = a
 
     def start(self):
@@ -231,65 +264,146 @@ class Nodes(dlnodes.DlNodes):
         finally:
             self.sim.areas = areas
         self._areas()
-        if self.sim.devices.loop:
+        self.log(f"Realtime areas of the bundle: {self.status['areas']}")
+        if self.sim.devices and self.sim.devices.loop:
             self.sim.devices.loop.install()
-        else:
-            self.log("No device runs: " + self.sim.devices.error + " " + "; ".join(f"{r.device.name}: {r.error}" for r in self.sim.devices.runs))
+        if self.sim.drives:
+            self.log(f"Devices without a module are only updated every {self.SYNC * 1000:g} ms")
         self._thread = threading.Thread(target=self._sync, name="sync", daemon=True)
         self._thread.start()
-        self._schedule()
-
-    def _schedule(self):
-        """Into the scheduler once; a new cycle time is a setting of the task then (registering again during a state
-        switch of the scheduler fails the switch)."""
-        us = round(self.cycle_ms * 1000)
-        p = "scheduler/tasks/ecatsim/properties"
-        if self._task_ms is None:
-            rt.call(10, struct.pack("<I", us))
-        else:
-            v = self.bus.read(p)
-            if v["cycletime"] != us:
-                self.bus.write(p, {**v, "cycletime": us})
-        self._task_ms = self.cycle_ms
 
     def stop(self):
         self._stop.set()
-        self._thread.join(2)
-        rt.call(10, struct.pack("<I", 0))
+        if self._thread:
+            self._thread.join(5)
         self.areas.clear()
-        rt.call(1)
+        try:
+            rt.call(1)                           # the callable stays, with nothing to do
+        except ModuleError as e:
+            self.log(str(e))
         super().stop()
 
-    def _sync(self):
-        """The page's and the nodes' view: what changed here goes to the bundle, then its images come back."""
-        from app.sim import ESM
-        last = {k: self.sim.image(k) for k in self.areas}
-        while not self._stop.wait(self.SYNC):
+    # --- the task -------------------------------------------------------------------------------------------------
+
+    def arm(self):
+        """The devices run again after cycles that were too long ("tripped"); from core, when the cycle time is set."""
+        rt.call(13, struct.pack("<I", round(self.cycle_ms * 1000)))
+
+    def _schedule(self, st: dict):
+        """Offer the callable once, then keep the task's cycle time; called every second."""
+        us, state = round(self.cycle_ms * 1000), st["sched"]
+        if state == "busy" or time.monotonic() < self._next_try:
+            return
+        if state != "ok":
+            self._next_try = time.monotonic() + (0 if state == "off" else 10)
+            if state != "off":
+                self._problem(f"the scheduler refused the callable ({state})")
+            self._set_watchdog()                 # a task left from before: not with its old settings
+            self.arm()
+            rt.call(10, struct.pack("<I", us))
+            return
+        if self._task_us != us:
             try:
-                with self.sim.lock:
-                    run = ESM.get(self.sim.state["currentState"], 8) >= ESM["safeop"]
-                    p = [(k, o, b) for k in last for o, b in patches(last[k], self.sim.images[k])]
-                    b = rt.call(9, struct.pack("<BI", run, len(p)) + b"".join(struct.pack("<BI", AREAS.index(k), o) + blob(d) for k, o, d in p))
-                    at = 0
-                    for k in AREAS:
-                        n, = struct.unpack("<I", b[at:at + 4])
-                        if k in last:
-                            last[k] = b[at + 4:at + 4 + n]
-                            self.sim.images[k][:] = last[k]
-                        at += 4 + n
-                    n, = struct.unpack("<I", b[at:at + 4])
-                    st = struct.unpack(f"<{'iI' * n}", b[at + 4:at + 4 + 8 * n])[::2]
-                for (inst, *_), s in zip(self.sim.devices.loop.devices if self.sim.devices.loop else [], st):
-                    if s and not inst.failed:
-                        inst.failed = "cycle: trap (step budget, memory or a fault in the module)" if s == 1 else "cycle: wasmtime error"
-                        r = next(r for r in self.sim.devices.runs if r.inst is inst)
-                        r.status, r.error = "failed", inst.failed
-                        self.log(f"{r.device.name}: stopped: {inst.failed}")
-                if self.cycle_ms != self._task_ms:
-                    self._schedule()
-                self.status["cycles"] = rt.stats()["cycles"]
-                self.status["rt_error"], self.status["trigger"] = "", "scheduler"
+                p = self.bus.read(PROPERTIES)
+                if p["cycletime"] != us:
+                    self.bus.write(PROPERTIES, {**p, "cycletime": us})
+                self.arm()
+                self._task_us = us
+                self.log(f"Scheduler task {TASK}: {us} µs")
+            except Exception as e:
+                self._next_try = time.monotonic() + 5
+                self._problem(f"cycle time of the task {TASK}: {e}")
+                return
+        if self.status["watchdog"] != "on":
+            self._set_watchdog()
+        self.status["trigger_error"] = ""
+
+    def _problem(self, text):
+        if text != self.status["trigger_error"]:
+            self.log("Realtime task: " + text)
+        self.status["trigger_error"] = text
+
+    def _set_watchdog(self):
+        """It counts the missed time slots. The scheduler stops a task after max-consecutive-errors, and that is a
+        system error (F6, all axes stop) whatever the class says, so that limit is only for a task that hangs;
+        cycles that take too long stop the devices in the bundle itself ("tripped")."""
+        try:
+            if self.bus.read(WATCHDOG)["type"] != "CYCLE":
+                self.bus.create(WATCHDOG, {"type": "CYCLE"})
+            reaction = WATCHDOG + "/cyclic/error-reaction/"
+            self.bus.write(reaction + "max-consecutive-errors", WATCHDOG_LIMIT)
+            self.bus.write(reaction + "error-class", {"type": "F0"})
+            self.bus.write(reaction + "configuration", {"type": "DISABLE"})
+            self.status["watchdog"] = "on"
+        except Exception as e:
+            self.status["watchdog"] = f"not set: {e}"
+
+    # --- the page's and the nodes' view -----------------------------------------------------------------------------
+
+    def _sync(self):
+        """What changed here goes to the bundle, then its images come back."""
+        self._last = {k: self.sim.image(k) for k in self.areas}
+        due = 0.0
+        while not self._stop.is_set():
+            try:
+                self._exchange()
+                if time.monotonic() >= due:
+                    due = time.monotonic() + 1
+                    self._check(rt.stats())
+                self.status["rt_error"] = ""
             except Exception as e:
                 if self.status["rt_error"] != str(e):
                     self.log(f"realtime bundle: {e}")
                 self.status["rt_error"] = str(e)
+                self.status["trigger"] = "stopped"
+                try:
+                    self.lost = self.lost or rt.stats()["session"] != rt.session
+                except Exception:
+                    pass
+                self._stop.wait(0.5)
+            self._stop.wait(self.SYNC)
+
+    def _check(self, st: dict):
+        if st["session"] != rt.session:
+            self.lost = True
+            raise ModuleError("the automation core was restarted")
+        self._schedule(st)
+        running = st["cycles"] != self._cycles
+        self._cycles = st["cycles"]
+        if st["tripped"] and not self.status.get("tripped"):
+            self.log(f"The devices were stopped: their cycle took longer than {self.cycle_ms:g} ms several times in a row")
+        self.status.update(cycles=st["cycles"], trigger="scheduler" if running else "stopped", tripped=st["tripped"],
+                           avg_us=round(st["avg_us"], 1), max_us=st["max_us"], missed=st["busy"], device_skips=st["device_skips"])
+
+    def _exchange(self):
+        from app.sim import ESM
+        last, sim = self._last, self.sim
+        with sim.lock:
+            run = ESM.get(sim.state["currentState"], 8) >= ESM["safeop"]
+            if run:
+                sim.cycle_drives()
+            p = [(k, o, b) for k in last for o, b in patches(last[k], sim.images[k])]
+            b = rt.call(9, struct.pack("<BI", run, len(p)) + b"".join(struct.pack("<BI", AREAS.index(k), o) + blob(d) for k, o, d in p))
+            at, out = 0, None
+            for k in AREAS:
+                n, = struct.unpack("<I", b[at:at + 4])
+                if k in last:
+                    new = b[at + 4:at + 4 + n]
+                    if n != len(last[k]):
+                        raise ModuleError("the bundle has another bus")
+                    if k == "output" and new != last[k]:
+                        out = (last[k], new)
+                    last[k] = new
+                    sim.images[k][:] = new
+                at += 4 + n
+            n, = struct.unpack("<I", b[at:at + 4])
+            st = struct.unpack(f"<{'iI' * n}", b[at + 4:at + 4 + 8 * n])[::2]
+        if out:
+            self.log_outputs(*out)
+        loop = sim.devices.loop if sim.devices else None
+        for (inst, *_), s in zip(loop.devices if loop else [], st):
+            if s and not inst.failed:
+                inst.failed = "cycle: trap (step budget, memory or a fault in the module)" if s == 1 else "cycle: wasmtime error"
+                r = next(r for r in sim.devices.runs if r.inst is inst)
+                r.status, r.error = "failed", inst.failed
+                self.log(f"{r.device.name}: stopped: {inst.failed}")

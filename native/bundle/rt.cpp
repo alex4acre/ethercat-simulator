@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// ecat-sim's realtime part (trial): a Celix bundle in rexroth-automationcore. It owns the realtime areas and runs the
+// ecat-sim's realtime part: a Celix bundle in rexroth-automationcore. It owns the realtime areas and runs the
 // device modules' cycle in an own scheduler task; everything else (bus, pages, parameters, compiling) is the app's,
 // which talks to it over one Data Layer method node, "ecat-sim-rt/call": uint8 array in, uint8 array out.
 //
@@ -9,6 +9,10 @@
 //    explicit checks instead of signal handlers (signals_based_traps off; we must not handle MOTION's signals)
 //  - every request is bounds checked (Reader), bad ones answer an error
 //  - the cycle takes no lock it would have to wait for: a device the app is busy with keeps its last inputs
+//  - everything is prepared outside the cycle (modules, instances, areas, device table); the callable is offered to
+//    the scheduler last, and a module gets hardly any new memory within the cycle (GROWTH)
+//  - cycles longer than the cycle time stop the devices, not the task: a task the scheduler has to stop is a system
+//    error (F6) that stops MOTION's axes too
 //
 // Request: u8 op, then the op's fields (little endian). Answer: u8 ok, then the result or the error text.
 
@@ -16,7 +20,7 @@
 #include <string.h>
 #include <time.h>
 
-#include <atomic>
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -46,6 +50,8 @@ const char *const FACTORY = "ecat-sim-rt";
 const char *const TASK = "ecatsim";
 const size_t WASM_STACK = 64 * 1024;             // a scheduler task has 128 KB
 const uint64_t MEMORY_LIMIT = 32 * 1024 * 1024;  // as app/wasmhost.py
+const uint64_t GROWTH = 512 * 1024;              // what a module may still take within the cycle
+const uint32_t TRIP = 3;                         // cycles in a row longer than the cycle time
 enum Area { INPUT, OUTPUT, FROM_DEVICES, TO_DEVICES, AREAS };
 
 struct Failure : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -88,6 +94,16 @@ struct Instance {
     std::mutex log_lock;
     std::vector<std::pair<int32_t, std::string>> log;
 
+    size_t touched = 0;                           // memory that is really there (no page fault in the cycle)
+
+    void prepare() { wasmtime_store_limiter(store, MEMORY_LIMIT, -1, -1, -1, -1); }
+    void ready() {                                // after every call from outside: ready for the cycle again
+        size_t n = wasmtime_memory_data_size(ctx, &mem);
+        uint8_t *b = wasmtime_memory_data(ctx, &mem);
+        for (; touched < n; touched += 4096) { volatile uint8_t *q = b + touched; *q = *q; }
+        wasmtime_store_limiter(store, std::min<uint64_t>(n + GROWTH, MEMORY_LIMIT), -1, -1, -1, -1);
+    }
+
     ~Instance() { if (store) wasmtime_store_delete(store); }
 
     uint8_t *span(uint32_t ptr, uint32_t n) {
@@ -126,6 +142,12 @@ wasm_trap_t *host_now(void *, wasmtime_caller_t *, const wasmtime_val_t *, size_
     r[0].kind = WASMTIME_I64; r[0].of.i64 = now_ns() / 1000; return nullptr;
 }
 
+struct Use {                                      // a call from outside the cycle
+    Instance &in; std::lock_guard<std::mutex> l;
+    explicit Use(Instance &i) : in(i), l(i.lock) { in.prepare(); }
+    ~Use() { in.ready(); }
+};
+
 // --- the bus cycle -----------------------------------------------------------------------------------------------
 
 struct Device {
@@ -149,6 +171,9 @@ struct Bus {
     Memory area[AREAS];
     std::vector<Device> devices;
     bool running = false;
+    int64_t period = 0;                           // ns; 0: no check
+    uint32_t late = 0;
+    bool tripped = false;                         // TRIP cycles in a row too long: no device runs until armed again
     // statistics
     uint64_t cycles = 0, busy = 0, rt_errors = 0, sum_ns = 0;
     int64_t max_ns = 0, last = 0, gap_max = 0;
@@ -166,13 +191,15 @@ struct Bus {
             to.owner->endAccess();
         }
         if (out.owner && read(out, p)) { memcpy(out.image.data(), p, out.image.size()); out.owner->endAccess(); }
-        if (running) for (Device &d : devices) if (!d.status) step(d);
+        if (running && !tripped) for (Device &d : devices) if (!d.status) step(d);
         for (int k : {INPUT, FROM_DEVICES}) {
             Memory &a = area[k];
             if (a.owner && read(a, p)) { memcpy(p, a.image.data(), a.image.size()); a.owner->endAccess(); }
         }
         cycles++;
         int64_t t1 = now_ns(), d = t1 - t0;
+        late = period && d > period ? late + 1 : 0;
+        if (late >= TRIP) tripped = true;
         sum_ns += d; if (d > max_ns) max_ns = d;
         if (last && t0 - last > gap_max) gap_max = t0 - last;
         last = t0;
@@ -255,7 +282,11 @@ class Component : public comm::datalayer::IProviderNode {
     std::shared_ptr<Bus> bus = std::make_shared<Bus>();
     std::shared_ptr<ICallableFactory2> factory;
     std::thread worker;
+    std::mutex state_lock;                        // sched_state: "off", "busy", "ok" or "failed <code>"
     std::string sched_state = "off";
+    const int64_t session = now_ns();             // another one: the automation core was restarted, all is gone
+    void state(const std::string &s) { std::lock_guard<std::mutex> l(state_lock); sched_state = s; }
+    std::string state() { std::lock_guard<std::mutex> l(state_lock); return sched_state; }
 
   public:
     void set_dl(comm::datalayer::IDataLayerFactory *s) { if (s) dl = s; }
@@ -293,11 +324,12 @@ class Component : public comm::datalayer::IProviderNode {
 
   private:
     void schedule(uint32_t us) {
-        if (factory) { sched->unregisterCallableFactory(factory, true); factory.reset(); sched_state = "off"; }
-        if (!us) return;
+        if (us && factory) { state("ok"); return; }   // in already: the cycle time is a setting of the task
+        if (factory) { sched->unregisterCallableFactory(factory, true); factory.reset(); }
+        if (!us) { state("off"); return; }
         auto f = std::make_shared<Factory>(bus, us);
         SchedStatus s = sched->registerCallableFactory(std::shared_ptr<ICallableFactory2>(f), FACTORY);
-        if (s == SchedStatus::SCHED_S_OK) { factory = f; sched_state = "ok"; } else sched_state = "failed " + std::to_string(int(s));
+        if (s == SchedStatus::SCHED_S_OK) { factory = f; state("ok"); } else state("failed " + std::to_string(int(s)));
     }
     void clear() {                                // the areas and everything of the app's last run
         std::lock_guard<std::mutex> l(bus->lock);
@@ -345,6 +377,7 @@ class Component : public comm::datalayer::IProviderNode {
             else if (x.kind == WASMTIME_EXTERN_MEMORY) { in->mem = x.of.memory; memory = true; }
         }
         if (!memory) throw Failure("the module has no memory");
+        in->ready();
         return in;
     }
 
@@ -366,7 +399,7 @@ class Component : public comm::datalayer::IProviderNode {
             auto in = instance(r.get<uint32_t>()); uint64_t fuel = r.get<uint64_t>(); std::string name = r.text();
             std::vector<int32_t> args(r.get<uint8_t>()); for (auto &a : args) a = r.get<int32_t>();
             uint8_t flags = r.get<uint8_t>(); Bytes data = r.bytes();
-            std::lock_guard<std::mutex> l(in->lock);
+            Use use(*in);
             uint32_t p = 0, n = data.empty() ? 1 : data.size();
             if (flags & 1) {                               // data goes to the module: pointer and length are its last arguments
                 p = uint32_t(in->call("alloc", 50000000, {int32_t(n)}));
@@ -421,13 +454,14 @@ class Component : public comm::datalayer::IProviderNode {
             uint8_t run = r.get<uint8_t>(); uint32_t n = r.get<uint32_t>();
             struct Patch { uint8_t k; uint32_t off; Bytes b; }; std::vector<Patch> patches;
             for (uint32_t i = 0; i < n; i++) { Patch p; p.k = r.get<uint8_t>(); p.off = r.get<uint32_t>(); p.b = r.bytes(); patches.push_back(std::move(p)); }
+            size_t total = 64; for (Memory &m : bus->area) total += m.image.size() + 4;   // sizes change through the app only
+            w.b.reserve(total + 8 * bus->devices.size());
             std::lock_guard<std::mutex> l(bus->lock);
             bus->running = run;
             for (Patch &p : patches) {
                 if (p.k >= AREAS || uint64_t(p.off) + p.b.size() > bus->area[p.k].image.size()) throw Failure("bad patch");
                 memcpy(bus->area[p.k].image.data() + p.off, p.b.data(), p.b.size());
             }
-            w.b.reserve(4096);
             for (Memory &m : bus->area) w.bytes(m.image.data(), m.image.size());
             w.put<uint32_t>(bus->devices.size()); for (Device &d : bus->devices) { w.put<int32_t>(d.status); w.put<uint32_t>(d.skipped); }
             break;
@@ -435,22 +469,33 @@ class Component : public comm::datalayer::IProviderNode {
         case 10: {                                                                                // scheduler: cycle time in us, 0 = out
             uint32_t us = r.get<uint32_t>();
             std::lock_guard<std::mutex> l(requests);
+            if (state() == "busy") throw Failure("the scheduler has not answered yet");
             if (worker.joinable()) worker.join();
-            sched_state = "busy"; worker = std::thread([this, us] { schedule(us); }); break;
+            state("busy"); worker = std::thread([this, us] { schedule(us); }); break;
         }
         case 11: {                                                                                // statistics; 1 = and start again
-            uint8_t again = r.get<uint8_t>(); std::lock_guard<std::mutex> l(bus->lock); Bus &b = *bus;
-            std::string s = "{\"sched\":\"" + sched_state + "\",\"cycles\":" + std::to_string(b.cycles) + ",\"busy\":" + std::to_string(b.busy) +
-                ",\"device_skips\":" + std::to_string(b.device_skips) + ",\"rt_errors\":" + std::to_string(b.rt_errors) +
-                ",\"avg_us\":" + std::to_string(b.cycles ? b.sum_ns / b.cycles / 1000.0 : 0) + ",\"max_us\":" + std::to_string(b.max_ns / 1000) +
-                ",\"gap_max_us\":" + std::to_string(b.gap_max / 1000) + ",\"hist\":[";
-            for (int i = 0; i < 8; i++) s += (i ? "," : "") + std::to_string(b.hist[i]);
+            struct { uint64_t cycles, busy, skips, rt_errors, sum; int64_t max, gap; bool tripped; uint32_t hist[8]; } c;
+            uint8_t again = r.get<uint8_t>();
+            {
+                std::lock_guard<std::mutex> l(bus->lock); Bus &b = *bus;
+                c = {b.cycles, b.busy, b.device_skips, b.rt_errors, b.sum_ns, b.max_ns, b.gap_max, b.tripped, {}}; memcpy(c.hist, b.hist, sizeof c.hist);
+                if (again) { b.cycles = b.busy = b.device_skips = b.rt_errors = b.sum_ns = 0; b.max_ns = b.last = b.gap_max = 0; memset(b.hist, 0, sizeof b.hist); }
+            }
+            std::string s = "{\"sched\":\"" + state() + "\",\"session\":" + std::to_string(session) + ",\"tripped\":" + (c.tripped ? "true" : "false") +
+                ",\"cycles\":" + std::to_string(c.cycles) + ",\"busy\":" + std::to_string(c.busy) +
+                ",\"device_skips\":" + std::to_string(c.skips) + ",\"rt_errors\":" + std::to_string(c.rt_errors) +
+                ",\"avg_us\":" + std::to_string(c.cycles ? c.sum / c.cycles / 1000.0 : 0) + ",\"max_us\":" + std::to_string(c.max / 1000) +
+                ",\"gap_max_us\":" + std::to_string(c.gap / 1000) + ",\"hist\":[";
+            for (int i = 0; i < 8; i++) s += (i ? "," : "") + std::to_string(c.hist[i]);
             s += "]}"; w.bytes(s.data(), s.size());
-            if (again) { b.cycles = b.busy = b.device_skips = b.rt_errors = b.sum_ns = 0; b.max_ns = b.last = b.gap_max = 0; memset(b.hist, 0, sizeof b.hist); }
             break;
         }
         case 12: { auto in = instance(r.get<uint32_t>()); std::lock_guard<std::mutex> l(in->log_lock);             // the module's log
                    w.put<uint32_t>(in->log.size()); for (auto &x : in->log) { w.put<int32_t>(x.first); w.bytes(x.second.data(), x.second.size()); } in->log.clear(); break; }
+        case 13: {                                                                                // arm: the cycle time in us to check against
+            uint32_t us = r.get<uint32_t>();
+            std::lock_guard<std::mutex> l(bus->lock); bus->period = us * 1000LL; bus->late = 0; bus->tripped = false; break;
+        }
         default: throw Failure("unknown request");
         }
         return w.b;

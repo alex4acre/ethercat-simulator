@@ -289,21 +289,29 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.core.update_cycle()["ms"], 1.0)
         self.assertTrue(self.core.cycle["warning"])
 
-    def test_scheduler_trigger(self):
-        """core hands the task's cycle time to the trigger; a number set by hand takes it out of the scheduler."""
-        node = "scheduler/tasks/ctrlXAutomation/properties"
-        kept = []
-        self.core.tick = type("T", (), {"error": "", "watchdog": "", "keep": lambda s, us: kept.append(us), "close": lambda s: None})()
-        self.core.dl = type("Dl", (), {"cycle_ms": 4.0, "stop": lambda s: None, "status": {"trigger": "scheduler"}})()
-        self.core.bus = FakeBus({node: {"cycletime": 2000}})
-        self.core.update_cycle()
-        self.assertEqual((kept[-1], self.core.dl.use_tick, self.core.state()["cycle"]["trigger"]), (2000, True, "scheduler"))
+    def test_realtime_bundle(self):
+        """core finds the bundle later, rebuilds after a restart of the automation core, arms with a new cycle time."""
+        from app import rtbundle
+        why, armed = [], []
+        self.core.restart = why.append
+        self.core.check_realtime()                             # not on a Data Layer: nothing to do
+        self.core._served_on = (None, None)
+        connect, rtbundle.connect = rtbundle.connect, lambda system, wait=0: True
+        self.addCleanup(setattr, rtbundle, "connect", connect)
+        self.core.check_realtime()
+        rtbundle.rt = object()
+        self.addCleanup(setattr, rtbundle, "rt", None)
+        self.core.dl = type("Dl", (), {"cycle_ms": 4.0, "stop": lambda s: None, "lost": False, "arm": lambda s: armed.append(s.cycle_ms),
+                                       "status": {"trigger": "scheduler", "tripped": True, "watchdog": "on", "trigger_error": ""}})()
+        self.core.check_realtime()
+        self.assertEqual(len(why), 1)
+        self.core.dl.lost = True
+        self.core.check_realtime()
+        self.assertEqual(len(why), 2)
+        c = self.core.state()["cycle"]
+        self.assertEqual((c["trigger"], c["tripped"], c["watchdog"], c["trigger_error"]), ("scheduler", True, "on", ""))
         self.core.update_config({"cycle_ms": 2})
-        self.assertEqual((kept[-1], self.core.dl.use_tick), (None, False))
-        self.core.update_config({"cycle_ms": None})
-        self.core.bus = FakeBus({})                            # the scheduler not readable: nothing to register for
-        self.core.update_cycle()
-        self.assertIsNone(kept[-1])
+        self.assertEqual(armed, [2.0])
 
     def test_log_file(self):
         self.core.sim.read(SOE, soe_req(76))

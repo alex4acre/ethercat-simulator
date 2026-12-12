@@ -495,7 +495,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.5.0 | generic-io 1.0.0, terminals as realtime areas for the PLC (§4.7), soe-servo 1.3.0 |
 | 0.5.3 | soe-servo 1.3.1: status word bit 0 toggles every cycle (§12 point 3) |
 | 0.5.4 | bus cycle started by the ctrlX scheduler (own task `ecatsim` with a watchdog, helper program), cycle time follows ctrlXAutomation (§12 point 3b) |
-| next | the cycle time follows the scheduler (`cycle_ms` null), warning when a set one differs |
+| 0.6.0 | the devices run in a realtime bundle in the Automation Core, in the scheduler task `ecatsim` (§12 point 3b); the 0.5.4 helper is gone |
 | later | CoE for I/O devices; cia402 |
 
 ## 12. Open points
@@ -551,7 +551,7 @@ modules in separate processes with restricted rights, with less isolation. This 
    did not run again. Use a fixed cycle time (own timer) with 0.5.4.
    Alternative, not built: no callable at all. The scheduler publishes the counter and start-time of ctrlXAutomation in
    realtime memory (`scheduler/tasks/ctrlXAutomation/info/common-data-rt/data`); the own timer can follow it.
-   **Trial: the bus cycle as a bundle (2026-12-12, branch trial/bundle, PC bench only, real Automation Core + MOTION).**
+   **0.6.0: the bus cycle as a bundle (tried 2026-12-12 on the PC bench, real Automation Core + MOTION).**
    Rexroth's realtime SDK (com.boschrexroth.sdk.control.rt 4.6.4): a callable from a Celix bundle runs in the scheduler's own
    task, so it has the priority a remote callable needs process-control for. `native/bundle/rt.cpp` owns the realtime areas
    and runs the modules with wasmtime's runtime without compiler (bundle 1.6 MB); `app/rtbundle.py` compiles the modules and
@@ -559,9 +559,17 @@ modules in separate processes with restricted rights, with less isolation. This 
    at 4 ms and ~1 % at 2 ms (own timer 15-31 %); 14-17 us per cycle for one drive. App frozen or killed while moving: the
    axis goes on, Service/Operating works. Endless loop, memory fault, recursion, traps in a module: that device stops, the
    rest goes on. 20 000 random requests: none did harm. Steady parameter reads: 52 of 4540 cycles kept the last inputs.
-   To do before it ships: no memory growth inside the cycle (took 11 ms), page and cycle time with the bundle, snap with
-   both parts, recovery when the Automation Core restarts. Untested: arm64, watchdog trips, run time and first install on
-   a controller.
+   How it is used:
+   - Everything is prepared outside the cycle (modules, instances, areas, device table); the callable is offered to the
+     scheduler last, once, and stays while the app runs. A new cycle time is a setting of the task: registering during a
+     state switch of the scheduler makes the switch fail. "automatic" follows ctrlXAutomation, a number is the task's.
+   - Within the cycle a module gets at most 512 KB more memory (taking 32 MB took 11 ms); existing memory is touched before.
+   - Watchdog: the bundle stops the devices after 3 cycles in a row longer than the cycle time; the task goes on and the
+     page says so; setting the cycle time starts them again. The scheduler's own watchdog (CYCLE, F0, DISABLE) only
+     counts: its limit is 1000 missed slots in a row, as stopping a task is an F6 (see above).
+   - Automation Core restarted (the bundle's session number changed) or the bundle starts later than the app: the bus is
+     built again there. Without the bundle: own timer, the page gives the reason.
+   - A crash in the bundle is a crash of the Automation Core. Modules can't cause one (no signal handlers, explicit checks).
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 
 """Sim on the ctrlX Data Layer: the recorded master's types and nodes at their own addresses, the two realtime
-areas (owned through app/shm.py), and the cyclic copy between the areas and Sim's process images.
+areas (owned through app/shm.py), and the cyclic copy between the areas and Sim's process images, on an own timer.
+With the realtime bundle the areas and the cycle are there instead (app/rtbundle.py, Nodes).
 
 Also registers a catch-all node under fieldbuses/ethercat/master/** so accesses to paths the recording doesn't
 have are logged too (answered DL_INVALID_ADDRESS, as the real master would).
@@ -13,14 +14,13 @@ import time
 
 from app import fbs, shm
 from app.sim import RT
-from app.tick import Pacer
 
 CATCH_ALL = "fieldbuses/ethercat/master/**"
 
 
 class DlNodes:
 
-    def __init__(self, sim, system, provider, log=print, cycle_ms=4.0, tick=None, use_tick=True):
+    def __init__(self, sim, system, provider, log=print, cycle_ms=4.0):
         import ctrlxdatalayer  # noqa: F401  (loads the library)
         from ctrlxdatalayer.provider_node import ProviderNode, ProviderNodeCallbacks
         from ctrlxdatalayer.variant import Result, Variant, VariantType
@@ -29,7 +29,7 @@ class DlNodes:
         self.sim, self.system, self.provider, self.log = sim, system, provider, log
         self.conv = system.json_converter()
         self.cycle_ms = cycle_ms
-        self.tick, self.use_tick = tick, use_tick        # the scheduler's calls (app/tick.py); False: own timer
+        self._logged, self._window, self._suppressed = 0, 0.0, 0
         self.type_variants = {}          # address -> Variant with the bfbs
         self.nodes = {}                  # address -> ProviderNode
         self.areas = {}                  # "input"/"output" -> shm.RtArea
@@ -105,9 +105,7 @@ class DlNodes:
         images -> their areas; output area -> Sim's output image, changes logged."""
         last_out = self.sim.image("output") if "output" in self.areas else b""
         last_to = self.sim.image("to_devices") if "to_devices" in self.areas else b""
-        logged, window = 0, time.monotonic()
-        suppressed = 0
-        pacer = Pacer(self._stop, self.tick, self.log)
+        due = time.monotonic()
         while not self._stop.is_set():
             try:
                 if "to_devices" in self.areas:   # the machine side first, so it is in this cycle's inputs
@@ -122,20 +120,8 @@ class DlNodes:
                 if "output" in self.areas:
                     out = self.areas["output"].read()
                     if out != last_out:
-                        changes = self.sim.output_changes(last_out, out)
                         self.sim.set_image("output", out)
-                        now = time.monotonic()
-                        if now - window >= 1.0:
-                            if suppressed:
-                                self.sim.log("rt-output", RT + "output", None, None,
-                                             note=f"{suppressed} more changes in the last second not logged")
-                            logged, window, suppressed = 0, now, 0
-                        if logged < 50:
-                            logged += 1
-                            self.sim.log("rt-output", RT + "output",
-                                         {n: {"from": a, "to": b} for n, (a, b) in changes.items()}, None)
-                        else:
-                            suppressed += 1
+                        self.log_outputs(last_out, out)
                         last_out = out
                 self.status["cycles"] += 1
                 self.status["rt_error"] = ""
@@ -143,8 +129,27 @@ class DlNodes:
                 if self.status["rt_error"] != str(e):
                     self.log(f"realtime: {e}")
                 self.status["rt_error"] = str(e)
-            pacer.wait(self.cycle_ms, self.use_tick)      # both may change while running (core.update_cycle)
-            self.status["trigger"] = pacer.trigger
+            due += self.cycle_ms / 1000.0        # may change while running (core.update_cycle)
+            delay = due - time.monotonic()
+            if delay > 0:
+                self._stop.wait(delay)
+            else:
+                due = time.monotonic()           # late: go on from now, no burst
+
+    def log_outputs(self, old: bytes, new: bytes):
+        """What MOTION or the PLC changed in the output area, at most 50 entries a second."""
+        now = time.monotonic()
+        if now - self._window >= 1.0:
+            if self._suppressed:
+                self.sim.log("rt-output", RT + "output", None, None,
+                             note=f"{self._suppressed} more changes in the last second not logged")
+            self._logged, self._window, self._suppressed = 0, now, 0
+        if self._logged >= 50:
+            self._suppressed += 1
+            return
+        self._logged += 1
+        self.sim.log("rt-output", RT + "output",
+                     {n: {"from": a, "to": b} for n, (a, b) in self.sim.output_changes(old, new).items()}, None)
 
     # --- conversions -------------------------------------------------------------------------------------
 

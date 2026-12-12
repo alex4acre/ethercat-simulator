@@ -28,11 +28,12 @@ $("status").replaceChildren(UI.section("Status", statusHost, { key: "status" }))
 function cycleNote(c) {
   if (!c) return "ms";
   const from = { setting: "set here", scheduler: "from the scheduler task ctrlXAutomation", eni: "from the ENI; the scheduler's cycle time could not be read" }[c.source] || "";
-  const by = c.trigger === "scheduler" ? h("span", { title: "Each cycle is started by the ctrlX scheduler (task ecatsim), right after MOTION's task" }, "; started by the scheduler")
-    : h("span", { title: "The scheduler doesn't start the cycles: the process data runs unevenly against MOTION" + (c.source === "setting" ? ". A number set here always uses the own timer" : c.trigger_error ? ". Reason: " + c.trigger_error : "") }, "; own timer");
-  const wd = c.watchdog === "tripped"
-    ? h("span", { style: "color: var(--warn)", title: "The task ecatsim missed its time slot, so its watchdog stopped it. MOTION is not affected" }, '. The watchdog stopped the scheduler task: enter "automatic" to start it again')
-    : c.watchdog.startsWith("not set") ? h("span", { style: "color: var(--warn)", title: c.watchdog }, ". No watchdog on the scheduler task") : "";
+  const warn = (title, text) => h("span", { style: "color: var(--warn)", title }, text);
+  const by = c.trigger === "scheduler" ? h("span", { title: "The ctrlX scheduler runs the devices in the task ecatsim, right after MOTION's task" }, "; run by the scheduler")
+    : c.trigger === "stopped" ? warn("The task ecatsim doesn't run: the process data stands still. " + (c.trigger_error || "It only runs while the scheduler is in Setup or Operating"), "; the scheduler task doesn't run")
+      : h("span", { title: "The scheduler doesn't run the devices: the process data runs unevenly against MOTION" + (c.trigger_error ? ". Reason: " + c.trigger_error : "") }, "; own timer");
+  const wd = c.tripped ? warn("Their cycle took longer than the cycle time several times in a row, so the simulator stopped them. MOTION's task is not affected", '. The devices were stopped: enter "automatic" or a number to start them again')
+    : c.watchdog.startsWith("not set") ? warn(c.watchdog, ". No watchdog on the scheduler task") : "";
   return c.warning ? h("span", { style: "color: var(--warn)", title: 'Set it to "automatic" to follow the scheduler' }, "Warning: " + c.warning) : h("span", {}, `Now ${c.ms} ms` + (from ? `, ${from}` : ""), by, wd);
 }
 
@@ -46,13 +47,13 @@ function drawStatus(s) {
     ["Realtime plug", s.plug, s.plug === "not connected" ? "datalayer-shm is not connected: no realtime areas, but every Data Layer access is still logged" : "datalayer-shm, needed for the realtime areas"],
     ["Realtime areas", areas, "realtime_data/input and output, as MOTION and the PLC use them"],
     ["Unrecorded paths", d ? d.catch_all : "–", "Catch-all under fieldbuses/ethercat/master/** so accesses to unknown paths are logged too"],
-    ["Realtime cycles", d ? String(d.cycles) + (d.rt_error ? ` (error: ${d.rt_error})` : "") : "–", "Copies between the process images and the areas"],
+    ["Realtime cycles", d ? String(d.cycles) + (d.avg_us ? `, ${d.avg_us} µs on average, longest ${d.max_us} µs` : "") + (d.rt_error ? ` (error: ${d.rt_error})` : "") : "–", "Bus cycles since the bus started, and how long one takes"],
     ["Cycle time", UI.field(s.cycle_ms === null ? "automatic" : String(s.cycle_ms), async (t) => {
       const auto = /^(auto|automatic|)$/i.test(t.trim()), v = auto ? null : Number(t);
       if (!auto && (!Number.isFinite(v) || v < 1 || v > 100)) throw new Error('"automatic" or a number from 1 to 100 is expected');
       await api("PATCH", "/config", { cycle_ms: v });
       banner(auto ? "Cycle time follows the scheduler" : `Cycle time ${v} ms saved`, true);
-    }, { hint: 'Milliseconds between two updates of the process data. "automatic" takes the cycle time of the scheduler task MOTION runs in (ctrlXAutomation) and lets the scheduler start each cycle; a number uses an own timer' }), cycleNote(s.cycle)],
+    }, { hint: 'Milliseconds between two updates of the process data. "automatic" takes the cycle time of the scheduler task MOTION runs in (ctrlXAutomation) ; a number gives the simulator's own task (ecatsim) another one' }), cycleNote(s.cycle)],
     ["Accesses", String(s.accesses), "Since the app started"],
     ["Log file", s.log_file, "Everything of this run, also what the page no longer shows"],
   ]));

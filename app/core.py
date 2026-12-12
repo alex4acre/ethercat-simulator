@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 
+from app import rtbundle
 from app.framework.appdata import JsonFile
 from app.recording import Recording
 from app.sim import Sim
@@ -70,7 +71,6 @@ class Core:
         self.master_cfg_dir = os.path.join(os.path.dirname(os.path.abspath(data_dir)), "comm.ethercat.master",
                                            "config", "ethercatmaster")
         self.dl = None                     # DlNodes on a ctrlX
-        self.tick = None                   # the scheduler's calls (start_trigger)
         self._served_on = None             # (system, provider) once serve() ran
         self.sim = self._make_sim()
         self._plug = self.plug()
@@ -152,21 +152,29 @@ class Core:
 
     def serve(self, system, provider):
         """Publish the simulated master on the Data Layer."""
-        from app import rtbundle
         from app.dlnodes import DlNodes
-        if rtbundle.rt:
-            DlNodes = rtbundle.Nodes
         self._served_on = (system, provider)
-        self.dl = DlNodes(self.sim, system, provider, log=self.log, cycle_ms=self.update_cycle()["ms"],
-                          tick=self.tick, use_tick=self.config["cycle_ms"] is None)
-        self.dl.bus = self.bus
+        args = {"log": self.log, "cycle_ms": self.update_cycle()["ms"]}
+        self.dl = rtbundle.Nodes(self.sim, system, provider, bus=self.bus, **args) if rtbundle.rt else \
+            DlNodes(self.sim, system, provider, **args)
         self.dl.start()
+
+    def check_realtime(self):
+        """Every few seconds: the bundle came later than the app, or the automation core was restarted and knows
+        nothing of the bus any more. Both build the bus again, there."""
+        if not self._served_on:
+            return
+        if not rtbundle.rt:
+            if rtbundle.connect(self._served_on[0]):
+                self.restart("the realtime bundle is there now")
+        elif getattr(self.dl, "lost", False):
+            self.restart("the automation core was restarted")
 
     def update_config(self, changes: dict) -> dict:
         cfg = self.settings.update(changes)
-        if "cycle_ms" in changes and self.tick:
-            self.tick.keep(None)               # in again below: also after the watchdog stopped the task
         self.update_cycle()
+        if "cycle_ms" in changes and hasattr(self.dl, "arm"):
+            self.dl.arm()                      # the devices run again if their cycle took too long before
         return cfg
 
     def update_cycle(self) -> dict:
@@ -193,19 +201,7 @@ class Core:
         self.cycle = {"ms": ms, "source": source, "task_ms": task_ms, "warning": warning}
         if self.dl:
             self.dl.cycle_ms = ms
-            self.dl.use_tick = setting is None         # a number set by hand: own timer
-        if self.tick:
-            self.tick.keep(round(task_ms * 1000) if setting is None and task_ms else None)
         return self.cycle
-
-    def start_trigger(self):
-        """Offer the bus cycle to the ctrlX scheduler (before serve()); without it the own timer does."""
-        try:
-            from app.tick import Tick
-            self.tick = Tick(self.bus, log=self.log)
-            self.update_cycle()
-        except Exception as e:
-            self.log(f"The scheduler can't call the bus cycle, own timer instead: {e}")
 
     def plug(self) -> str:
         """Whether the realtime plug (datalayer-shm) is connected: "connected", "not connected" or why unknown."""
@@ -272,8 +268,9 @@ class Core:
              "modules": self.sim.devices.state() if self.sim.devices else None,
              "accesses": self.sim.count, "log_file": self.log_path, "cycle_ms": self.config["cycle_ms"],
              "cycle": {**self.cycle, "trigger": self.dl.status.get("trigger", "timer") if self.dl else "timer",
-                       "trigger_error": self.tick.error if self.tick else "not available",
-                       "watchdog": self.tick.watchdog if self.tick else ""},
+                       "trigger_error": self.dl.status.get("trigger_error", rtbundle.error) if self.dl else rtbundle.error,
+                       "watchdog": self.dl.status.get("watchdog", "") if self.dl else "",
+                       "tripped": bool(self.dl and self.dl.status.get("tripped"))},
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s
 
@@ -443,8 +440,6 @@ class Core:
     def stop(self):
         if self.dl:
             self.dl.stop()
-        if self.tick:                      # after the cycle that waits on it
-            self.tick.close()
         self.sim.close()
 
 

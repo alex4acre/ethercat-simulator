@@ -54,6 +54,11 @@ device (in its box); the same through the Data Layer with `admin/fieldbus_status
 master, not higher. SafeOp: inputs work, the drives ignore the outputs. Below SafeOp: no process data. Init: no mailbox,
 so no SoE/CoE and no DRIVE Connect. soe-servo 1.2.0 also shows the limits of bit values and lists.
 
+**0.6.0: run by the ctrlX scheduler.** The simulated devices and the realtime areas are in a realtime bundle that the
+Automation Core loads from this snap; the scheduler runs it in the task `ecatsim`, after MOTION's `ctrlXAutomation`. The
+first installation of a version with the bundle restarts the Automation Core (MOTION, PLC): install it with the axes off.
+"Status" on the page shows the run time, whether the task runs, and the reason if the app falls back to its own timer.
+
 **0.5.0: I/O and the machine side.** New module `generic-io`: any Rexroth I/O device in the ENI, with whatever channels
 it has there. What is wired to the devices on a real machine is now realtime data of the app's own, for a PLC program
 (or any app) that simulates the machine, below `fieldbuses/simulation/machine/instances/ecatsim/realtime_data` (0.5.2; the form of
@@ -109,7 +114,7 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `app/wasmhost.py`, `app/devices.py` | WebAssembly host (packages, compile cache, instances, cycle loop); devices and their modules |
 | `app/machine.py` | the machine side: layout and nodes of `from_devices` and `to_devices` from the modules' terminals |
 | `app/devnet.py`, `tools/sip_probe.py` | TCP ports for the modules, one address per device; stand-alone S/IP probe (a drive for DRIVE Connect from a VM) |
-| `app/tick.py`, `native/tick.cpp` | the bus cycle started by the ctrlX scheduler: a helper program (`app/ecat-sim-tick`) with a remote callable in the task `ecatsim`; own timer as fallback |
+| `app/rtbundle.py`, `native/bundle/` | the realtime bundle: the device modules and the realtime areas inside the Automation Core, run by the ctrlX scheduler in the task `ecatsim`; `app/wasmhost.py` + `app/dlnodes.py` on an own timer are the fallback. Before a build: `tools/rt_deps.sh` (Rexroth's realtime SDK, on request only, not in git) |
 | `native/cycle.c` | the native cycle loop (`app/_cycle.so`) |
 | `modules/` | `sdk/ecsm.rs` (module helper, no crates), `soe-servo/`, `generic-io/`, `build.sh` (compiles in the 24.04 container with rustc-1.97, zips to `app/data/modules`) |
 | `app/data/` | built-in bus (`default-eni.*`), modules, default device files (XCS2 .par) |
@@ -121,7 +126,7 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `www/` | the UI (plain HTML/JS/CSS, no build step) |
 | `configs/package-assets/ecat-sim.package-manifest.json` | proxy mapping, sidebar menu, app data folder, configuration load/save hooks |
 | `snap/snapcraft.yaml` | snap definition; `deps` part = third-party libraries only, so code-only rebuilds are fast |
-| `deb/` | the ctrlx-datalayer .deb whose `libcomm_datalayer.so` is bundled; the ctrlx-scheduler .deb (SDK 4.6.0) linked into the scheduler helper |
+| `deb/` | the ctrlx-datalayer .deb whose `libcomm_datalayer.so` is bundled |
 
 ## Develop
 

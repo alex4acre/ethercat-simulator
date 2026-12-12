@@ -13,4 +13,5 @@ __pycache__/
 # wasmtime for tests on the VM (unzipped wheel) and the locally built native loop
 /.dev/
 app/_cycle.so
-app/ecat-sim-tick
+# Rexroth's realtime SDK (on request only) and wasmtime's runtime (tools/rt_deps.sh)
+/native/bundle/deps/

@@ -17,9 +17,8 @@ Development with a simulated ctrlX:  ECAT_SIM_FAKE=1 python3 -m app.main
 import os
 
 import app
-from app import web
+from app import rtbundle, web
 from app.core import Core
-from app import rtbundle
 from app.fake import FakeBus, demo_accesses
 from app.framework.runtime import Runtime
 
@@ -34,8 +33,12 @@ def main():
     dl = rt.start_datalayer(fake=FakeBus)
     rt.at_stop(dl.close)
 
-    if os.environ.get("ECAT_SIM_RT") and dl.provider is not None:     # trial: the realtime bundle (app/rtbundle.py)
-        rt.at_stop(rtbundle.connect(dl.system).close)
+    if dl.provider is not None and os.environ.get("ECAT_SIM_RT", "1") != "0":     # 0: own timer
+        rt.at_stop(rtbundle.close)
+        if rtbundle.connect(dl.system, wait=20):
+            rt.log("The bus runs in the realtime bundle")
+        else:
+            rt.log(f"The bus runs on an own timer until the realtime bundle is there: {rtbundle.error}")
     recording = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "master.jsonl")
     core = Core(data_dir, dl.bus, recording, rt.common_dir("logs"), log=rt.log)
     rt.at_stop(core.stop)
@@ -45,8 +48,6 @@ def main():
         registry = NodeRegistry(dl.provider, app.NAME, log=rt.log)
         register(registry, core)
         rt.at_stop(registry.clear)
-        if not rtbundle.rt:
-            core.start_trigger()
         core.serve(dl.system, dl.provider)
     elif rt.fake:
         demo_accesses(core.sim)
@@ -57,6 +58,8 @@ def main():
     rt.serve(web.RequestHandler)
     rt.every(5, core.settings.reload_if_changed)
     rt.every(5, core.update_cycle)
+    if dl.provider is not None and os.environ.get("ECAT_SIM_RT", "1") != "0":
+        rt.every(5, core.check_realtime)
     rt.run()
 
 

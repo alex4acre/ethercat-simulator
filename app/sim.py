@@ -167,11 +167,15 @@ class Sim:
                 return                     # no process data exchange below SafeOp
             if self.devices:
                 self.devices.cycle()
-            for pos, d in self.drives.items():
-                al = self.al.get(pos, 8)
-                if al >= 4:                # SafeOp: inputs only, the drive ignores the outputs
-                    d.cycle(self.images if al == 8 else dict(self.images, output=bytes(len(self.images["output"]))),
-                            shm.get, shm.put)
+            self.cycle_drives()
+
+    def cycle_drives(self):
+        """The drives without a module (with the lock held)."""
+        for pos, d in self.drives.items():
+            al = self.al.get(pos, 8)
+            if al >= 4:                    # SafeOp: inputs only, the drive ignores the outputs
+                d.cycle(self.images if al == 8 else dict(self.images, output=bytes(len(self.images["output"]))),
+                        shm.get, shm.put)
 
     # --- access log ------------------------------------------------------------------------------------
 
