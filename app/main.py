@@ -51,6 +51,7 @@ def main():
     web.RequestHandler.www_dir = rt.bundled("www")
     rt.serve(web.RequestHandler)
     rt.every(5, core.settings.reload_if_changed)
+    rt.every(5, core.update_cycle)
     rt.run()
 
 

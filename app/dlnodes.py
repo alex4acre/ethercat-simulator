@@ -101,7 +101,6 @@ class DlNodes:
     def _cycle(self):
         """Every cycle: to_devices area -> Sim; simulated devices update the images; Sim's input and from_devices
         images -> their areas; output area -> Sim's output image, changes logged."""
-        period = self.cycle_ms / 1000.0
         last_out = self.sim.image("output") if "output" in self.areas else b""
         last_to = self.sim.image("to_devices") if "to_devices" in self.areas else b""
         logged, window = 0, time.monotonic()
@@ -142,7 +141,7 @@ class DlNodes:
                 if self.status["rt_error"] != str(e):
                     self.log(f"realtime: {e}")
                 self.status["rt_error"] = str(e)
-            nxt += period
+            nxt += self.cycle_ms / 1000.0         # may change while running (core.update_cycle)
             delay = nxt - time.monotonic()
             if delay > 0:
                 self._stop.wait(delay)

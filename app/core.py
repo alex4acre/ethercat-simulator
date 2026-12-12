@@ -16,7 +16,11 @@ from app.framework.appdata import JsonFile
 from app.recording import Recording
 from app.sim import Sim
 
-DEFAULTS = {"cycle_ms": 4.0, "bus_source": "configuration"}
+# cycle_ms None: automatic, the cycle time of the scheduler task MOTION runs in (else the ENI's)
+DEFAULTS = {"cycle_ms": None, "bus_source": "configuration"}
+TASK = "ctrlXAutomation"
+TASK_NODE = f"scheduler/tasks/{TASK}/properties"          # {"cycletime": µs, ...}
+CYCLE_MIN, CYCLE_MAX = 1.0, 100.0
 BUS_SOURCES = ("configuration", "builtin")
 
 # What the report reads from the rest of the ctrlX when it is made (MOTION's side of the axis profiles)
@@ -36,9 +40,10 @@ def validate(cfg: dict) -> dict:
             raise ConfigError(f"unknown setting {key!r}")
         out[key] = value
     c = out["cycle_ms"]
-    if isinstance(c, bool) or not isinstance(c, (int, float)) or not 1 <= c <= 100:
-        raise ConfigError('"cycle_ms" must be a number from 1 to 100')
-    out["cycle_ms"] = float(c)
+    if c is not None:
+        if isinstance(c, bool) or not isinstance(c, (int, float)) or not CYCLE_MIN <= c <= CYCLE_MAX:
+            raise ConfigError('"cycle_ms" must be a number from 1 to 100, or null for automatic')
+        out["cycle_ms"] = float(c)
     if out["bus_source"] not in BUS_SOURCES:
         raise ConfigError('"bus_source" must be "configuration" or "builtin"')
     return out
@@ -50,6 +55,7 @@ class Core:
         self.bus = bus
         self.log = log
         self.lock = threading.RLock()
+        self.cycle = {"ms": 4.0, "source": "", "task_ms": None, "warning": ""}     # update_cycle()
         self.settings = JsonFile(os.path.join(data_dir, "config.json"), validate, log)
         self.started = time.time()
         self.recording_path = recording_path
@@ -147,14 +153,39 @@ class Core:
         """Publish the simulated master on the Data Layer."""
         from app.dlnodes import DlNodes
         self._served_on = (system, provider)
-        self.dl = DlNodes(self.sim, system, provider, log=self.log, cycle_ms=self.config["cycle_ms"])
+        self.dl = DlNodes(self.sim, system, provider, log=self.log, cycle_ms=self.update_cycle()["ms"])
         self.dl.start()
 
     def update_config(self, changes: dict) -> dict:
         cfg = self.settings.update(changes)
-        if self.dl:
-            self.dl.cycle_ms = cfg["cycle_ms"]
+        self.update_cycle()
         return cfg
+
+    def update_cycle(self) -> dict:
+        """Work out the cycle time and give it to the running loop; also called every few seconds, as the scheduler's
+        cycle time can change at any time. {"ms", "source": "setting"|"scheduler"|"eni", "task_ms", "warning"}."""
+        try:
+            us = self.bus.read(TASK_NODE)["cycletime"]
+            task_ms = us / 1000.0 if us > 0 else None
+        except Exception:                          # not readable (yet): the ENI's
+            task_ms = None
+        setting, warning = self.config["cycle_ms"], ""
+        if setting is not None:
+            ms, source = setting, "setting"
+        elif task_ms is not None:
+            ms, source = min(max(task_ms, CYCLE_MIN), CYCLE_MAX), "scheduler"
+        else:
+            master = self.sim.master
+            ms = master.bus.cycle_us / 1000.0 if master and master.bus.cycle_us else 4.0
+            ms, source = min(max(ms, CYCLE_MIN), CYCLE_MAX), "eni"
+        if task_ms is not None and abs(ms - task_ms) > 1e-6:
+            warning = f"The scheduler task {TASK} runs every {task_ms:g} ms, the simulator every {ms:g} ms"
+        if (ms, source, warning) != (self.cycle["ms"], self.cycle["source"], self.cycle["warning"]):
+            self.log(f"Cycle time {ms:g} ms ({source})" + (f". {warning}" if warning else ""))
+        self.cycle = {"ms": ms, "source": source, "task_ms": task_ms, "warning": warning}
+        if self.dl:
+            self.dl.cycle_ms = ms
+        return self.cycle
 
     def plug(self) -> str:
         """Whether the realtime plug (datalayer-shm) is connected: "connected", "not connected" or why unknown."""
@@ -220,6 +251,7 @@ class Core:
              "bus": self.bus_state(),
              "modules": self.sim.devices.state() if self.sim.devices else None,
              "accesses": self.sim.count, "log_file": self.log_path, "cycle_ms": self.config["cycle_ms"],
+             "cycle": self.cycle,
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s
 

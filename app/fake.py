@@ -9,7 +9,8 @@ demo_accesses() fills the access log with what an axis profile might do, so the 
 from app.framework import fakebus
 from app.sim import MASTER, RT
 
-NODES = {"system/typeplate": {"typePlateType": "ctrlXCORE", "typeCode": "COREX-C-X3"}}
+NODES = {"system/typeplate": {"typePlateType": "ctrlXCORE", "typeCode": "COREX-C-X3"},
+         "scheduler/tasks/ctrlXAutomation/properties": {"cycletime": 4000}}
 
 
 class FakeBus(fakebus.FakeBus):

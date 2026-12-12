@@ -89,7 +89,7 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 
 - **Web UI / REST:** `https://<ctrlx>/ecat-sim` (sidebar entry "EtherCAT Simulator"); REST under `/ecat-sim/api/v1`, protected by the ctrlX proxy (bearer token).
 - **Data Layer:** the recorded `fieldbuses/ethercat/master/...` tree and its 73 types; own nodes `ecat-sim/state` (JSON string), `ecat-sim/accesses` (uint64).
-- **Settings:** `ecat-sim/config.json` in the app data of the active configuration (`cycle_ms`, default 4; `bus_source` `configuration` or `builtin`). Device choices in `ecat-sim/devices.json`, per-device files in `ecat-sim/devices/<name>/`, uploaded modules in `ecat-sim/modules/`; compiled modules in `$SNAP_COMMON/compiled` (not in the configuration).
+- **Settings:** `ecat-sim/config.json` in the app data of the active configuration (`cycle_ms`, default null = the cycle time of the scheduler task ctrlXAutomation, else the ENI's; `bus_source` `configuration` or `builtin`). Device choices in `ecat-sim/devices.json`, per-device files in `ecat-sim/devices/<name>/`, uploaded modules in `ecat-sim/modules/`; compiled modules in `$SNAP_COMMON/compiled` (not in the configuration).
 - **Access log:** `$SNAP_COMMON/logs/access-<start>.jsonl`, one JSON object per access; Download button on the page.
 
 ## Layout

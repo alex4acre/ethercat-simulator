@@ -266,11 +266,28 @@ class CoreTest(unittest.TestCase):
         self.dir.cleanup()
 
     def test_settings(self):
-        self.assertEqual(self.core.config["cycle_ms"], 4.0)
+        self.assertIsNone(self.core.config["cycle_ms"])
         self.core.update_config({"cycle_ms": 2})
         for bad in ({"cycle_ms": 0}, {"cycle_ms": "x"}, {"other": 1}):
             with self.assertRaises(ConfigError):
                 self.core.update_config(bad)
+
+    def test_cycle_time(self):
+        node = "scheduler/tasks/ctrlXAutomation/properties"
+        bus = self.core.bus = FakeBus({})
+        self.assertEqual(self.core.update_cycle(), {"ms": 4.0, "source": "eni", "task_ms": None, "warning": ""})
+        self.core.bus = bus = FakeBus({node: {"cycletime": 2000}})
+        self.core.dl = type("Dl", (), {"cycle_ms": 4.0, "stop": lambda s: None, "status": {}})()
+        self.core.update_cycle()                               # automatic: follows the scheduler, also while running
+        self.assertEqual((self.core.dl.cycle_ms, self.core.cycle["source"], self.core.cycle["warning"]), (2.0, "scheduler", ""))
+        self.core.update_config({"cycle_ms": 4})               # a number wins, with a warning
+        self.assertEqual((self.core.dl.cycle_ms, self.core.cycle["source"]), (4.0, "setting"))
+        self.assertIn("every 2 ms", self.core.state()["cycle"]["warning"])
+        self.core.update_config({"cycle_ms": None})
+        self.assertEqual(self.core.dl.cycle_ms, 2.0)
+        self.core.bus = FakeBus({node: {"cycletime": 500}})    # faster than the simulator can go
+        self.assertEqual(self.core.update_cycle()["ms"], 1.0)
+        self.assertTrue(self.core.cycle["warning"])
 
     def test_log_file(self):
         self.core.sim.read(SOE, soe_req(76))

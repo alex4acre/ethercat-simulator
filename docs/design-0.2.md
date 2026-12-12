@@ -151,7 +151,7 @@ never during OP.
 
 ### 3.7 The cycle
 
-Every cycle (default: the ENI cycle time, 4 ms on .22):
+Every cycle (default: the cycle time of the scheduler task ctrlXAutomation, read again every 5 s; else the ENI's):
 1. Read the output area (what MOTION and the PLC wrote).
 2. For each running device, call `cycle(outputs, inputs, dt)` with that device's own slice of the image (its PDO
    range from the ENI).
@@ -494,6 +494,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.3.0 | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
 | 0.5.0 | generic-io 1.0.0, terminals as realtime areas for the PLC (§4.7), soe-servo 1.3.0 |
 | 0.5.3 | soe-servo 1.3.1: status word bit 0 toggles every cycle (§12 point 3) |
+| next | the cycle time follows the scheduler (`cycle_ms` null), warning when a set one differs |
 | later | CoE for I/O devices; cia402 |
 
 ## 12. Open points
@@ -514,10 +515,14 @@ modules in separate processes with restricted rights, with less isolation. This 
    - IDNs are 4 bytes, so the attribute's length code and the maximum length change with them;
    - minimum and maximum are 8 bytes, filled up with 0;
    - names and units are UTF-8 (SoE: the .par's own character set).
-2. **MOTION's reaction to a failed device** (§3.5): observe it on .22.
-3. **The status word bit 0 toggle** of the real XCS2 (0x8800/0x8801) is not understood. MOTION on the X3 doesn't need
-   it (0 invalid AT telegrams without it). soe-servo 1.3.1 toggles it every cycle, to try against MOTION's "invalid AT
-   telegrams in a row" fault on a COREvirtual; that the real drive toggles it every cycle is an assumption.
+2. **MOTION's reaction to a failed device** (§3.5): see point 3; not tried on .22.
+3. **MOTION's "more than 3 invalid AT telegrams in a row"** (0C550001) is understood (2026-12-12, Rexroth's x64 MOTION with
+   ecat-sim on the VM): MOTION counts a telegram as invalid when the drive's **status word is 0**; 4 cycles in a row fault the
+   axis, enabled or not, and while it stays 0 a reset fails. Any single bit set is enough. Not counted: repeated data
+   (simulator stopped for 1 s), a held area lock, WkcValidIn off, a bus restart, the app stopped. So neither lateness nor
+   the bit 0 toggle of soe-servo 1.3.1 matters for it (the toggle stays, it does no harm).
+   In the simulator the status word is 0 when a drive has no running module (no .par, module off or failed) or when its
+   ENI names the status word differently (soe-servo only knows "Servodrive_profile_Status_word").
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.

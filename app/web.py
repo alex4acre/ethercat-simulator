@@ -12,7 +12,7 @@ active configuration's load/save hooks: app/framework/web.py).
   GET    /image/<input|output>  process image variables with their values
   GET    /image/<from_devices|to_devices>   the machine side's signals (app/machine.py) with their values
   PUT    /image/<input|to_devices>   {"name", "value"}: set an input; one wired to a terminal is set there
-  GET    /config, PATCH /config settings (cycle_ms)
+  GET    /config, PATCH /config settings (cycle_ms: ms, or null = automatic)
   GET    /bus                   the bus (ENI source, devices) and its modules
   PUT    /bus                   {"eni_b64", "ini_b64"}: a new ENI (+ ini) for the bus      (rw.modules)
   PUT    /bus/source            {"source": "configuration" | "builtin"}: which bus to simulate     (rw.modules)

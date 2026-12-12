@@ -25,6 +25,12 @@ const text = (v) => v === undefined ? "" : typeof v === "string" ? v : JSON.stri
 const statusHost = h("div");
 $("status").replaceChildren(UI.section("Status", statusHost, { key: "status" }));
 
+function cycleNote(c) {
+  if (!c) return "ms";
+  const from = { setting: "set here", scheduler: "from the scheduler task ctrlXAutomation", eni: "from the ENI; the scheduler's cycle time could not be read" }[c.source] || "";
+  return c.warning ? h("span", { style: "color: var(--warn)", title: 'Set it to "automatic" to follow the scheduler' }, "Warning: " + c.warning) : `Now ${c.ms} ms` + (from ? `, ${from}` : "");
+}
+
 function drawStatus(s) {
   const r = s.recording, d = s.served;
   const areas = d ? Object.entries(d.areas).map(([k, v]) => `${k}: ${v}`).join("; ") || "none" : "–";
@@ -36,12 +42,12 @@ function drawStatus(s) {
     ["Realtime areas", areas, "realtime_data/input and output, as MOTION and the PLC use them"],
     ["Unrecorded paths", d ? d.catch_all : "–", "Catch-all under fieldbuses/ethercat/master/** so accesses to unknown paths are logged too"],
     ["Realtime cycles", d ? String(d.cycles) + (d.rt_error ? ` (error: ${d.rt_error})` : "") : "–", "Copies between the process images and the areas"],
-    ["Cycle time", UI.field(String(s.cycle_ms), async (t) => {
-      const v = Number(t);
-      if (!Number.isFinite(v) || v < 1 || v > 100) throw new Error("a number from 1 to 100 is expected");
+    ["Cycle time", UI.field(s.cycle_ms === null ? "automatic" : String(s.cycle_ms), async (t) => {
+      const auto = /^(auto|automatic|)$/i.test(t.trim()), v = auto ? null : Number(t);
+      if (!auto && (!Number.isFinite(v) || v < 1 || v > 100)) throw new Error('"automatic" or a number from 1 to 100 is expected');
       await api("PATCH", "/config", { cycle_ms: v });
-      banner(`Cycle time ${v} ms saved`, true);
-    }, { hint: "Milliseconds between two copies of the process images" }), "ms; the real master on .22 ran at 4 ms"],
+      banner(auto ? "Cycle time follows the scheduler" : `Cycle time ${v} ms saved`, true);
+    }, { hint: 'Milliseconds between two updates of the process data. "automatic" takes the cycle time of the scheduler task MOTION runs in (ctrlXAutomation)' }), cycleNote(s.cycle)],
     ["Accesses", String(s.accesses), "Since the app started"],
     ["Log file", s.log_file, "Everything of this run, also what the page no longer shows"],
   ]));
