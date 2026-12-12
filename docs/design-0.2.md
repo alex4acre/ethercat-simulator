@@ -493,7 +493,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | later | physics in soe-servo |
 | 0.3.0 | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
 | 0.5.0 | generic-io 1.0.0, terminals as realtime areas for the PLC (§4.7), soe-servo 1.3.0 |
-| module only | soe-servo 1.3.1: status word bit 0 toggles every cycle (§12 point 3) |
+| 0.5.3 | soe-servo 1.3.1: status word bit 0 toggles every cycle (§12 point 3) |
 | later | CoE for I/O devices; cia402 |
 
 ## 12. Open points
