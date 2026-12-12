@@ -163,6 +163,31 @@ class SipTest(unittest.TestCase):
         self.c.rx(20)
         self.assertEqual((v, self.c.rx(nn + un)[-6:]), (0x3E, b"mm/min"))
 
+    def test_units_of_a_utf8_par(self):
+        """Newer .par files (seen with AXS-V-0612) are UTF-8: their texts must pass unchanged."""
+        with open(os.path.join(ROOT, "app", "data", "devices", DEV, "par.par"), "rb") as f:
+            par = f.read()
+        for old, new in ((b"\xe6", "µ"), (b"\xfd", "²"), (b"\xf8", "°"), (b"\xaa", "Ω")):
+            par = par.replace(old, new.encode())
+        par.decode()
+        with tempfile.TemporaryDirectory() as data:
+            os.makedirs(os.path.join(data, "devices", DEV))
+            with open(os.path.join(data, "devices", DEV, "par.par"), "wb") as f:
+                f.write(par)
+            sim = Sim(REC, bus=default_bus(), data_dir=data, builtin_dir=os.path.join(ROOT, "app", "data"),
+                      app_log=self.log.append, cache_dir=self.cache.name)
+            try:
+                run = sim.devices.runs[0]
+                self.assertTrue(run.data_files["par"].startswith(data))
+                run.pkg.ports = [0]
+                sim.devices.listen(sim.lock)
+                c = Client((run.net[0].address, run.net[0].port))
+                for idn, unit in ((1, "µs"), (42, "mm/s²"), (201, "°C"), (91, "mm/min")):
+                    self.assertEqual(c.everything(idn)["unit"].strip(), unit)
+                c.close()
+            finally:
+                sim.close()
+
     def test_parameter_list_has_every_parameter(self):
         attr, data = self.c.data(s(17))
         self.assertEqual(attr, 0x70560001)                                          # REAL

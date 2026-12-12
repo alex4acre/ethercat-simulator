@@ -9,7 +9,8 @@
 //   lists and texts come without the 4 length bytes; the maximum length (bytes) is the field MaxListLength
 //   IDNs are 4 bytes (SoE: 2), and the attribute's length code says so
 //   minimum / maximum are 8 bytes, filled up with 0
-//   names and units are UTF-8 (the .par and SoE have the drive's old character set: 0xE6 = micro)
+//   names and units are UTF-8 (older .par files and SoE have the drive's old character set: 0xE6 = micro;
+//   newer ones, seen with AXS-V-0612, are UTF-8 already)
 // The .par has no structured parameters, so the type plate (S-0-1300.x.y) is made here from the .par's header.
 
 use crate::ecsm::{Config, Json};
@@ -222,6 +223,9 @@ fn sip_attribute(attr: u32) -> u32 {
 /// A name or unit (SoE form: 4 length bytes, then the .par's characters) as UTF-8.
 fn utf8(element: &[u8]) -> Vec<u8> {
     let b = element.get(4..).unwrap_or(&[]);
+    if core::str::from_utf8(b).is_ok() {
+        return b.to_vec();
+    }
     let mut out = String::new();
     for c in b {
         out.push(match c {
