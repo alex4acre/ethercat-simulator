@@ -53,7 +53,7 @@ function drawStatus(s) {
       if (!auto && (!Number.isFinite(v) || v < 1 || v > 100)) throw new Error('"automatic" or a number from 1 to 100 is expected');
       await api("PATCH", "/config", { cycle_ms: v });
       banner(auto ? "Cycle time follows the scheduler" : `Cycle time ${v} ms saved`, true);
-    }, { hint: 'Milliseconds between two updates of the process data. "automatic" takes the cycle time of the scheduler task MOTION runs in (ctrlXAutomation) ; a number gives the simulator's own task (ecatsim) another one' }), cycleNote(s.cycle)],
+    }, { hint: 'Milliseconds between two updates of the process data. "automatic" takes the cycle time of the scheduler task MOTION runs in (ctrlXAutomation) ; a number sets the task ecatsim of the simulator to another one' }), cycleNote(s.cycle)],
     ["Accesses", String(s.accesses), "Since the app started"],
     ["Log file", s.log_file, "Everything of this run, also what the page no longer shows"],
   ]));
