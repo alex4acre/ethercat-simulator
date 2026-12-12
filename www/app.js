@@ -28,7 +28,9 @@ $("status").replaceChildren(UI.section("Status", statusHost, { key: "status" }))
 function cycleNote(c) {
   if (!c) return "ms";
   const from = { setting: "set here", scheduler: "from the scheduler task ctrlXAutomation", eni: "from the ENI; the scheduler's cycle time could not be read" }[c.source] || "";
-  return c.warning ? h("span", { style: "color: var(--warn)", title: 'Set it to "automatic" to follow the scheduler' }, "Warning: " + c.warning) : `Now ${c.ms} ms` + (from ? `, ${from}` : "");
+  const by = c.trigger === "scheduler" ? h("span", { title: "Each cycle is started by the ctrlX scheduler (task ecatsim), right after MOTION's task" }, "; started by the scheduler")
+    : h("span", { title: "The scheduler doesn't start the cycles: the process data runs unevenly against MOTION" + (c.source === "setting" ? ". A number set here always uses the own timer" : c.trigger_error ? ". Reason: " + c.trigger_error : "") }, "; own timer");
+  return c.warning ? h("span", { style: "color: var(--warn)", title: 'Set it to "automatic" to follow the scheduler' }, "Warning: " + c.warning) : h("span", {}, `Now ${c.ms} ms` + (from ? `, ${from}` : ""), by);
 }
 
 function drawStatus(s) {
@@ -47,7 +49,7 @@ function drawStatus(s) {
       if (!auto && (!Number.isFinite(v) || v < 1 || v > 100)) throw new Error('"automatic" or a number from 1 to 100 is expected');
       await api("PATCH", "/config", { cycle_ms: v });
       banner(auto ? "Cycle time follows the scheduler" : `Cycle time ${v} ms saved`, true);
-    }, { hint: 'Milliseconds between two updates of the process data. "automatic" takes the cycle time of the scheduler task MOTION runs in (ctrlXAutomation)' }), cycleNote(s.cycle)],
+    }, { hint: 'Milliseconds between two updates of the process data. "automatic" takes the cycle time of the scheduler task MOTION runs in (ctrlXAutomation) and lets the scheduler start each cycle; a number uses an own timer' }), cycleNote(s.cycle)],
     ["Accesses", String(s.accesses), "Since the app started"],
     ["Log file", s.log_file, "Everything of this run, also what the page no longer shows"],
   ]));

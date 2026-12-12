@@ -42,6 +42,7 @@ def main():
         registry = NodeRegistry(dl.provider, app.NAME, log=rt.log)
         register(registry, core)
         rt.at_stop(registry.clear)
+        core.start_trigger()
         core.serve(dl.system, dl.provider)
     elif rt.fake:
         demo_accesses(core.sim)

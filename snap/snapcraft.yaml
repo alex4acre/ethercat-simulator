@@ -28,6 +28,7 @@ apps:
       - datalayer
       - datalayer-shm         # realtime areas; connect by hand: sudo snap connect ecat-sim:datalayer-shm rexroth-automationcore:datalayer-shm
       - active-solution
+      - process-control       # the scheduler helper: priority of its thread; not connected by itself, works without?
     slots:
       - package-assets
       - package-run
@@ -56,6 +57,7 @@ parts:
       - -**/__pycache__
       - -**/*.pyc
       - -**/_cycle.so                 # built for the target by the "cycle" part
+      - -**/ecat-sim-tick             # by the "tick" part
 
   # wasmtime for Python (device modules, app/wasmhost.py) from its wheel for the target architecture: it carries
   # its own runtime library, so pip in the amd64 build container would install the wrong one; no dependencies
@@ -91,6 +93,23 @@ parts:
     override-build: |
       mkdir -p $CRAFT_PART_INSTALL/usr/lib
       cp -a usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/libcomm_datalayer.so* $CRAFT_PART_INSTALL/usr/lib/
+
+  # the scheduler helper (native/tick.cpp): Rexroth's scheduler library linked in, libcomm_datalayer from the snap
+  tick:
+    plugin: nil
+    source: native/
+    build-packages:
+      - to arm64:
+        - g++-aarch64-linux-gnu
+      - to amd64:
+        - g++
+    override-build: |
+      if [ "$CRAFT_ARCH_BUILD_FOR" = "$CRAFT_ARCH_BUILD_ON" ]; then CXX=g++; else CXX=${CRAFT_ARCH_TRIPLET_BUILD_FOR}-g++; fi
+      for d in $CRAFT_PROJECT_DIR/deb/*.deb; do dpkg -x $d debs; done
+      L=debs/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR
+      mkdir -p $CRAFT_PART_INSTALL/lib/python3.12/site-packages/app
+      $CXX -std=c++17 -O2 -Wall -Idebs/usr/include -o $CRAFT_PART_INSTALL/lib/python3.12/site-packages/app/ecat-sim-tick \
+        tick.cpp $L/libcommon_scheduler_remote_static.a -L$L -lcomm_datalayer -Wl,--allow-shlib-undefined -lpthread
 
   www:
     plugin: dump

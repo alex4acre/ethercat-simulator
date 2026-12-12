@@ -70,6 +70,7 @@ class Core:
         self.master_cfg_dir = os.path.join(os.path.dirname(os.path.abspath(data_dir)), "comm.ethercat.master",
                                            "config", "ethercatmaster")
         self.dl = None                     # DlNodes on a ctrlX
+        self.tick = None                   # the scheduler's calls (start_trigger)
         self._served_on = None             # (system, provider) once serve() ran
         self.sim = self._make_sim()
         self._plug = self.plug()
@@ -153,7 +154,8 @@ class Core:
         """Publish the simulated master on the Data Layer."""
         from app.dlnodes import DlNodes
         self._served_on = (system, provider)
-        self.dl = DlNodes(self.sim, system, provider, log=self.log, cycle_ms=self.update_cycle()["ms"])
+        self.dl = DlNodes(self.sim, system, provider, log=self.log, cycle_ms=self.update_cycle()["ms"],
+                          tick=self.tick, use_tick=self.config["cycle_ms"] is None)
         self.dl.start()
 
     def update_config(self, changes: dict) -> dict:
@@ -185,7 +187,19 @@ class Core:
         self.cycle = {"ms": ms, "source": source, "task_ms": task_ms, "warning": warning}
         if self.dl:
             self.dl.cycle_ms = ms
+            self.dl.use_tick = setting is None         # a number set by hand: own timer
+        if self.tick:
+            self.tick.keep(round(task_ms * 1000) if setting is None and task_ms else None)
         return self.cycle
+
+    def start_trigger(self):
+        """Offer the bus cycle to the ctrlX scheduler (before serve()); without it the own timer does."""
+        try:
+            from app.tick import Tick
+            self.tick = Tick(self.bus, log=self.log)
+            self.update_cycle()
+        except Exception as e:
+            self.log(f"The scheduler can't call the bus cycle, own timer instead: {e}")
 
     def plug(self) -> str:
         """Whether the realtime plug (datalayer-shm) is connected: "connected", "not connected" or why unknown."""
@@ -251,7 +265,8 @@ class Core:
              "bus": self.bus_state(),
              "modules": self.sim.devices.state() if self.sim.devices else None,
              "accesses": self.sim.count, "log_file": self.log_path, "cycle_ms": self.config["cycle_ms"],
-             "cycle": self.cycle,
+             "cycle": {**self.cycle, "trigger": self.dl.status.get("trigger", "timer") if self.dl else "timer",
+                       "trigger_error": self.tick.error if self.tick else "not available"},
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s
 
@@ -421,6 +436,8 @@ class Core:
     def stop(self):
         if self.dl:
             self.dl.stop()
+        if self.tick:                      # after the cycle that waits on it
+            self.tick.close()
         self.sim.close()
 
 

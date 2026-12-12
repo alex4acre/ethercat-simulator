@@ -523,6 +523,16 @@ modules in separate processes with restricted rights, with less isolation. This 
    the bit 0 toggle of soe-servo 1.3.1 matters for it (the toggle stays, it does no harm).
    In the simulator the status word is 0 when a drive has no running module (no .par, module off or failed) or when its
    ENI names the status word differently (soe-servo only knows "Servodrive_profile_Status_word").
+   Cycle timing (same bench): the simulator's own timer has the right rate but repeats the old position in 15-30 % of
+   MOTION's cycles; started by the scheduler 1 % at 4 ms and 7 % at 2 ms (the VM is not realtime). Commanded motion is
+   never affected; an axis geared to the actual position is.
+3b. **The scheduler trigger** (`app/tick.py`, `native/tick.cpp`). A scheduler task waits for its callables, also for remote
+   ones (bench, app.automationcore of SDK 4.6.4): in MOTION's task ctrlXAutomation a frozen simulator stopped MOTION, a
+   killed one stopped it for good (no watchdog error counted); in an own task MOTION went on, but the switch to Service
+   hung after a kill. Hence: own task `ecatsim` (same cycle time, priority mid) and a helper program without any
+   simulation, which leaves the scheduler when the simulator ends or dies. Left over: if the helper itself is killed
+   (out of memory, kill -9) its entry stays and the switch to Service hangs; a restart of the ctrlX clears it.
+   Not known: whether the helper needs the process-control plug (connected by hand over SSH only) in the snap.
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.

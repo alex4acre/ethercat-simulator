@@ -289,6 +289,22 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(self.core.update_cycle()["ms"], 1.0)
         self.assertTrue(self.core.cycle["warning"])
 
+    def test_scheduler_trigger(self):
+        """core hands the task's cycle time to the trigger; a number set by hand takes it out of the scheduler."""
+        node = "scheduler/tasks/ctrlXAutomation/properties"
+        kept = []
+        self.core.tick = type("T", (), {"error": "", "keep": lambda s, us: kept.append(us), "close": lambda s: None})()
+        self.core.dl = type("Dl", (), {"cycle_ms": 4.0, "stop": lambda s: None, "status": {"trigger": "scheduler"}})()
+        self.core.bus = FakeBus({node: {"cycletime": 2000}})
+        self.core.update_cycle()
+        self.assertEqual((kept[-1], self.core.dl.use_tick, self.core.state()["cycle"]["trigger"]), (2000, True, "scheduler"))
+        self.core.update_config({"cycle_ms": 2})
+        self.assertEqual((kept[-1], self.core.dl.use_tick), (None, False))
+        self.core.update_config({"cycle_ms": None})
+        self.core.bus = FakeBus({})                            # the scheduler not readable: nothing to register for
+        self.core.update_cycle()
+        self.assertIsNone(kept[-1])
+
     def test_log_file(self):
         self.core.sim.read(SOE, soe_req(76))
         with open(self.core.log_path) as f:

@@ -89,7 +89,7 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 
 - **Web UI / REST:** `https://<ctrlx>/ecat-sim` (sidebar entry "EtherCAT Simulator"); REST under `/ecat-sim/api/v1`, protected by the ctrlX proxy (bearer token).
 - **Data Layer:** the recorded `fieldbuses/ethercat/master/...` tree and its 73 types; own nodes `ecat-sim/state` (JSON string), `ecat-sim/accesses` (uint64).
-- **Settings:** `ecat-sim/config.json` in the app data of the active configuration (`cycle_ms`, default null = the cycle time of the scheduler task ctrlXAutomation, else the ENI's; `bus_source` `configuration` or `builtin`). Device choices in `ecat-sim/devices.json`, per-device files in `ecat-sim/devices/<name>/`, uploaded modules in `ecat-sim/modules/`; compiled modules in `$SNAP_COMMON/compiled` (not in the configuration).
+- **Settings:** `ecat-sim/config.json` in the app data of the active configuration (`cycle_ms`, default null = the cycle time of the scheduler task ctrlXAutomation, else the ENI's, each cycle started by the scheduler (own task `ecatsim`); a number = own timer; `bus_source` `configuration` or `builtin`). Device choices in `ecat-sim/devices.json`, per-device files in `ecat-sim/devices/<name>/`, uploaded modules in `ecat-sim/modules/`; compiled modules in `$SNAP_COMMON/compiled` (not in the configuration).
 - **Access log:** `$SNAP_COMMON/logs/access-<start>.jsonl`, one JSON object per access; Download button on the page.
 
 ## Layout
@@ -109,6 +109,7 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `app/wasmhost.py`, `app/devices.py` | WebAssembly host (packages, compile cache, instances, cycle loop); devices and their modules |
 | `app/machine.py` | the machine side: layout and nodes of `from_devices` and `to_devices` from the modules' terminals |
 | `app/devnet.py`, `tools/sip_probe.py` | TCP ports for the modules, one address per device; stand-alone S/IP probe (a drive for DRIVE Connect from a VM) |
+| `app/tick.py`, `native/tick.cpp` | the bus cycle started by the ctrlX scheduler: a helper program (`app/ecat-sim-tick`) with a remote callable in the task `ecatsim`; own timer as fallback |
 | `native/cycle.c` | the native cycle loop (`app/_cycle.so`) |
 | `modules/` | `sdk/ecsm.rs` (module helper, no crates), `soe-servo/`, `generic-io/`, `build.sh` (compiles in the 24.04 container with rustc-1.97, zips to `app/data/modules`) |
 | `app/data/` | built-in bus (`default-eni.*`), modules, default device files (XCS2 .par) |
@@ -120,7 +121,7 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `www/` | the UI (plain HTML/JS/CSS, no build step) |
 | `configs/package-assets/ecat-sim.package-manifest.json` | proxy mapping, sidebar menu, app data folder, configuration load/save hooks |
 | `snap/snapcraft.yaml` | snap definition; `deps` part = third-party libraries only, so code-only rebuilds are fast |
-| `deb/` | the ctrlx-datalayer .deb whose `libcomm_datalayer.so` is bundled |
+| `deb/` | the ctrlx-datalayer .deb whose `libcomm_datalayer.so` is bundled; the ctrlx-scheduler .deb (SDK 4.6.0) linked into the scheduler helper |
 
 ## Develop
 

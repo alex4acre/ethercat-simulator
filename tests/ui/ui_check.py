@@ -29,6 +29,7 @@ try:
     b.open(URL + "?token=dev")
     b.check(b.until("$('conn').classList.contains('ok')"), "connection chip is green")
     b.check(b.until("$('status').textContent.includes('Now 4 ms, from the scheduler task ctrlXAutomation')"), "the cycle time follows the scheduler")
+    b.check(b.js("return $('status').textContent.includes('own timer')"), "the page says what starts the cycles")
     b.check(b.until("document.querySelector('#status .ui-settings') !== null"), "status is a settings table")
     b.check(b.until("[...document.querySelectorAll('#log tbody tr')].length >= 5"), "the demo accesses are in the log")
     b.check(b.js("return document.querySelector('#log tbody').textContent.includes('S-0-0076')"), "SoE answers are shown")

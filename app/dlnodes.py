@@ -13,13 +13,14 @@ import time
 
 from app import fbs, shm
 from app.sim import RT
+from app.tick import Pacer
 
 CATCH_ALL = "fieldbuses/ethercat/master/**"
 
 
 class DlNodes:
 
-    def __init__(self, sim, system, provider, log=print, cycle_ms=4.0):
+    def __init__(self, sim, system, provider, log=print, cycle_ms=4.0, tick=None, use_tick=True):
         import ctrlxdatalayer  # noqa: F401  (loads the library)
         from ctrlxdatalayer.provider_node import ProviderNode, ProviderNodeCallbacks
         from ctrlxdatalayer.variant import Result, Variant, VariantType
@@ -28,11 +29,12 @@ class DlNodes:
         self.sim, self.system, self.provider, self.log = sim, system, provider, log
         self.conv = system.json_converter()
         self.cycle_ms = cycle_ms
+        self.tick, self.use_tick = tick, use_tick        # the scheduler's calls (app/tick.py); False: own timer
         self.type_variants = {}          # address -> Variant with the bfbs
         self.nodes = {}                  # address -> ProviderNode
         self.areas = {}                  # "input"/"output" -> shm.RtArea
         self.status = {"types": 0, "nodes": 0, "rejected": [], "areas": {}, "catch_all": "", "cycles": 0,
-                       "rt_error": ""}
+                       "rt_error": "", "trigger": "timer"}
         self._stop = threading.Event()
         self._thread = None
 
@@ -105,7 +107,7 @@ class DlNodes:
         last_to = self.sim.image("to_devices") if "to_devices" in self.areas else b""
         logged, window = 0, time.monotonic()
         suppressed = 0
-        nxt = time.monotonic()
+        pacer = Pacer(self._stop, self.tick, self.log)
         while not self._stop.is_set():
             try:
                 if "to_devices" in self.areas:   # the machine side first, so it is in this cycle's inputs
@@ -141,12 +143,8 @@ class DlNodes:
                 if self.status["rt_error"] != str(e):
                     self.log(f"realtime: {e}")
                 self.status["rt_error"] = str(e)
-            nxt += self.cycle_ms / 1000.0         # may change while running (core.update_cycle)
-            delay = nxt - time.monotonic()
-            if delay > 0:
-                self._stop.wait(delay)
-            else:
-                nxt = time.monotonic()
+            pacer.wait(self.cycle_ms, self.use_tick)      # both may change while running (core.update_cycle)
+            self.status["trigger"] = pacer.trigger
 
     # --- conversions -------------------------------------------------------------------------------------
 
