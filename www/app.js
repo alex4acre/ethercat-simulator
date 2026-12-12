@@ -30,7 +30,10 @@ function cycleNote(c) {
   const from = { setting: "set here", scheduler: "from the scheduler task ctrlXAutomation", eni: "from the ENI; the scheduler's cycle time could not be read" }[c.source] || "";
   const by = c.trigger === "scheduler" ? h("span", { title: "Each cycle is started by the ctrlX scheduler (task ecatsim), right after MOTION's task" }, "; started by the scheduler")
     : h("span", { title: "The scheduler doesn't start the cycles: the process data runs unevenly against MOTION" + (c.source === "setting" ? ". A number set here always uses the own timer" : c.trigger_error ? ". Reason: " + c.trigger_error : "") }, "; own timer");
-  return c.warning ? h("span", { style: "color: var(--warn)", title: 'Set it to "automatic" to follow the scheduler' }, "Warning: " + c.warning) : h("span", {}, `Now ${c.ms} ms` + (from ? `, ${from}` : ""), by);
+  const wd = c.watchdog === "tripped"
+    ? h("span", { style: "color: var(--warn)", title: "The task ecatsim missed its time slot, so its watchdog stopped it. MOTION is not affected" }, '. The watchdog stopped the scheduler task: enter "automatic" to start it again')
+    : c.watchdog.startsWith("not set") ? h("span", { style: "color: var(--warn)", title: c.watchdog }, ". No watchdog on the scheduler task") : "";
+  return c.warning ? h("span", { style: "color: var(--warn)", title: 'Set it to "automatic" to follow the scheduler' }, "Warning: " + c.warning) : h("span", {}, `Now ${c.ms} ms` + (from ? `, ${from}` : ""), by, wd);
 }
 
 function drawStatus(s) {

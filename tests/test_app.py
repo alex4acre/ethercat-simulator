@@ -293,7 +293,7 @@ class CoreTest(unittest.TestCase):
         """core hands the task's cycle time to the trigger; a number set by hand takes it out of the scheduler."""
         node = "scheduler/tasks/ctrlXAutomation/properties"
         kept = []
-        self.core.tick = type("T", (), {"error": "", "keep": lambda s, us: kept.append(us), "close": lambda s: None})()
+        self.core.tick = type("T", (), {"error": "", "watchdog": "", "keep": lambda s, us: kept.append(us), "close": lambda s: None})()
         self.core.dl = type("Dl", (), {"cycle_ms": 4.0, "stop": lambda s: None, "status": {"trigger": "scheduler"}})()
         self.core.bus = FakeBus({node: {"cycletime": 2000}})
         self.core.update_cycle()

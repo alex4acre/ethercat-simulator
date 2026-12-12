@@ -532,6 +532,13 @@ modules in separate processes with restricted rights, with less isolation. This 
    hung after a kill. Hence: own task `ecatsim` (same cycle time, priority mid) and a helper program without any
    simulation, which leaves the scheduler when the simulator ends or dies. Left over: if the helper itself is killed
    (out of memory, kill -9) its entry stays and the switch to Service hangs; a restart of the ctrlX clears it.
+   Watchdog on `ecatsim` (the user's decision): type CYCLE, class F0, DISABLE, 1 error: a missed slot stops this task only,
+   the bus cycle goes on with the own timer and the page says so; "automatic" entered again starts it. The app sets it
+   through the Data Layer after registering; for a few ms it has the scheduler's defaults (F6, CONTINUE, 10). The PC bench
+   never trips task watchdogs ("no realtime support"), so tripping, starting again, and whether it cures the hang after a
+   killed helper are untested.
+   The scheduler keeps a task whose settings were changed, also without callables (automatic program configuration). So
+   the app sets the cycle time at every registration, and an empty `ecatsim` can stay in the task list, without effect.
    Priority, CPU core and cycle time are the task's own settings (ctrlX Scheduler page); the app gives the defaults when
    it registers. To check on a ctrlX: `ecatsim` on the same core as ctrlXAutomation, else it doesn't run after it.
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may

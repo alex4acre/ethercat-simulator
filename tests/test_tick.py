@@ -11,7 +11,7 @@ import time
 import unittest
 
 from app.fake import FakeBus
-from app.tick import POOL_NODE, Pacer, Tick
+from app.tick import POOL_NODE, PROPERTIES, WATCHDOG, Pacer, Tick
 
 HELPER = f"""#!{sys.executable}
 import os, sys, threading, time
@@ -44,9 +44,9 @@ class TickTest(unittest.TestCase):
             f.write(HELPER)
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         self.lines = []
-        self.bus = FakeBus({})
+        self.bus = FakeBus({PROPERTIES: {"name": "ecatsim", "cycletime": 20000}})
         self.tick = Tick(self.bus, log=self.lines.append, helper=path)
-        self.tick.RETRY = 0.0
+        self.tick.RETRY = self.tick.TASK_WAIT = 0.0
         self.addCleanup(self.tick.close)
 
     def test_register_wait_off(self):
@@ -57,6 +57,7 @@ class TickTest(unittest.TestCase):
         time.sleep(0.05)                                       # the simulator behind: one wake-up, not a burst
         self.assertTrue(self.tick.wait(0))
         self.assertGreater(self.tick.count, 5)
+        self.assertEqual(self.bus.nodes[PROPERTIES], {"name": "ecatsim", "cycletime": 2000})     # a kept task
         self.tick.keep(None)
         self.tick.wait(0)
         self.assertFalse(self.tick.wait(0.05))
@@ -88,6 +89,36 @@ class TickTest(unittest.TestCase):
         self.tick.keep(2000)                                   # a new one
         self.assertEqual((self.tick.cycle_us, self.tick.error), (2000, ""))
         self.assertTrue(self.tick.wait(1))
+
+    def test_task_not_settable(self):
+        del self.bus.nodes[PROPERTIES]
+        self.tick.keep(2000)
+        self.assertIsNone(self.tick.cycle_us)                  # out again: own timer
+        self.assertIn("cycle time of the task", self.tick.error)
+
+    def test_watchdog(self):
+        r = WATCHDOG + "/cyclic/error-reaction/"
+        self.tick.keep(2000)
+        self.assertTrue(self.tick.watchdog.startswith("not set"))               # runs without one, but says so
+        self.assertEqual(self.tick.cycle_us, 2000)
+        self.tick.keep(None)
+        self.bus.nodes.update({WATCHDOG: {"type": "NONE"}, r + "error-class": {"type": "F6"}, POOL_NODE: ["known"],
+                               r + "configuration": {"type": "CONTINUE"}, r + "max-consecutive-errors": 10,
+                               WATCHDOG + "/cyclic/error-count": 0})
+        self.tick.keep(2000)
+        self.assertEqual(self.tick.watchdog, "on")
+        self.assertEqual(self.bus.created, [(WATCHDOG, {"type": "CYCLE"})])
+        self.assertEqual([self.bus.nodes[r + k] for k in ("error-class", "configuration", "max-consecutive-errors")],
+                         [{"type": "F0"}, {"type": "DISABLE"}, 1])
+        self.bus.nodes[WATCHDOG + "/cyclic/error-count"] = 1
+        n = len(self.lines)
+        self.tick.keep(2000)
+        self.tick.keep(2000)                                   # stays off, said once
+        self.assertEqual((self.tick.watchdog, len(self.lines)), ("tripped", n + 1))
+        self.bus.nodes[WATCHDOG + "/cyclic/error-count"] = 0
+        self.tick.keep(None)                                   # "automatic" entered again (core.update_config)
+        self.tick.keep(2000)
+        self.assertEqual(self.tick.watchdog, "on")
 
     def test_close_ends_the_helper(self):
         self.tick.keep(2000)

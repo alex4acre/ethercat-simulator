@@ -160,6 +160,8 @@ class Core:
 
     def update_config(self, changes: dict) -> dict:
         cfg = self.settings.update(changes)
+        if "cycle_ms" in changes and self.tick:
+            self.tick.keep(None)               # in again below: also after the watchdog stopped the task
         self.update_cycle()
         return cfg
 
@@ -266,7 +268,8 @@ class Core:
              "modules": self.sim.devices.state() if self.sim.devices else None,
              "accesses": self.sim.count, "log_file": self.log_path, "cycle_ms": self.config["cycle_ms"],
              "cycle": {**self.cycle, "trigger": self.dl.status.get("trigger", "timer") if self.dl else "timer",
-                       "trigger_error": self.tick.error if self.tick else "not available"},
+                       "trigger_error": self.tick.error if self.tick else "not available",
+                       "watchdog": self.tick.watchdog if self.tick else ""},
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s
 

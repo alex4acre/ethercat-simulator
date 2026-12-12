@@ -89,12 +89,16 @@ struct Scheduler {
     comm::datalayer::DatalayerSystem dl{""};              // $SNAP_DATA/.datalayer
     std::unique_ptr<SchedulerRemoteSystem> remote;
     std::shared_ptr<ICallableFactory2> factory;
+    std::unique_ptr<comm::datalayer::IClient> client;
 
     Scheduler() {
         dl.start(false);
+        client.reset(dl.factory()->createClient(DL_IPC));
         remote = std::make_unique<SchedulerRemoteSystem>(dl.factory5());
     }
+    // The watchdog (set by app/tick.py) goes too: an empty task needs none, and a tripped one starts afresh.
     void off() {
+        client->removeSync(std::string("scheduler/tasks/") + TASK + "/watchdog/cyclic");
         if (factory)
             remote->unregisterCallableFactory(factory, true);       // with its entry in the task
         factory.reset();
@@ -160,6 +164,7 @@ int main(int argc, char **argv) {
     }
     s.off();
     s.remote.reset();
+    s.client.reset();
     s.dl.stop(false);
     return 0;
 }

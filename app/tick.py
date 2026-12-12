@@ -7,6 +7,9 @@ creates the task "ecatsim" for it: same cycle time as MOTION's task ctrlXAutomat
 cycle after MOTION wrote the drives' outputs. Every call is one byte in a pipe; the bus cycle waits on it. Without
 calls (no helper, scheduler not up, task stopped) the bus cycle runs on its own timer.
 
+The task has a watchdog: a missed time slot stops this task only (error class F0, no reaction of the system), and it
+stays stopped until the cycle time is set again on the page or the app restarts.
+
 Never put the callable in ctrlXAutomation or in this process: a task waits for its callables, also for those in
 another process. On the PC bench MOTION's task stood still while the app was frozen, and for good after it was killed;
 the switch to Service then hung. See native/tick.cpp.
@@ -20,6 +23,8 @@ import time
 
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ecat-sim-tick")
 TASK = "ecatsim"                             # its task (native/tick.cpp)
+PROPERTIES = f"scheduler/tasks/{TASK}/properties"
+WATCHDOG = f"scheduler/tasks/{TASK}/watchdog"
 POOL_NODE = "scheduler/callables-pool/ecat-sim/description"
 
 
@@ -27,6 +32,7 @@ class Tick:
     """wait() from the bus cycle's thread; keep() at the start, when the cycle time changes and every few seconds."""
 
     ANSWER = 15.0                            # seconds the helper may take to register
+    TASK_WAIT = 2.0                          # seconds until the scheduler created the task
     RETRY = 10.0                             # seconds between two starts of the helper
 
     def __init__(self, bus, log=print, helper=HELPER):
@@ -37,6 +43,7 @@ class Tick:
         self.process = None
         self.cycle_us = None                 # of the task registered for; None: not registered
         self.error = ""
+        self.watchdog = ""                   # "on", "tripped" or why it could not be set; "": not registered
         self.closed = False
         self.count = 0                       # calls since the app started
         self._seen = 0                       # count at the last keep()
@@ -66,8 +73,9 @@ class Tick:
                 if self.cycle_us:
                     self._command("off")
                     self.log("Out of the scheduler")
-                self.cycle_us, self.error = None, ""
+                self.cycle_us, self.error, self.watchdog = None, "", ""
                 return
+            self._check_watchdog()
             called, self._seen = self.count != self._seen, self.count
             if cycle_us == self.cycle_us and (called or self._known()):
                 return                       # it is being called, or known and its task just doesn't run
@@ -79,10 +87,13 @@ class Tick:
                                                 stdout=subprocess.PIPE, pass_fds=(self._write_end,))
             answer = self._command(f"cycle {cycle_us}")
             if answer == "ok":
+                answer = self._set_cycle(cycle_us)
+            if answer == "ok":
                 self.cycle_us, self.error = cycle_us, ""
-                self.log(f"Registered with the scheduler: task {TASK}, {cycle_us} µs")
+                self._set_watchdog()
+                self.log(f"Registered with the scheduler: task {TASK}, {cycle_us} µs, watchdog {self.watchdog}")
             else:
-                self.cycle_us = None
+                self.cycle_us, self.watchdog = None, ""
                 self._fail(answer)
 
     def _drop(self):
@@ -92,6 +103,51 @@ class Tick:
             except OSError:
                 pass
         self.process = self.cycle_us = None
+        self.watchdog = ""
+
+    def _set_cycle(self, cycle_us: int) -> str:
+        """The scheduler keeps a task whose settings were changed (our watchdog), also without callables: after a
+        registration it may still have an earlier cycle time. "ok", or the error with the callable out again."""
+        end = time.monotonic() + self.TASK_WAIT
+        while True:                          # the task is there a moment after the registration
+            try:
+                p = self.bus.read(PROPERTIES)
+                if p["cycletime"] != cycle_us:
+                    self.bus.write(PROPERTIES, {**p, "cycletime": cycle_us})
+                return "ok"
+            except Exception as e:
+                if time.monotonic() >= end:
+                    self._command("off")     # at a wrong cycle time the own timer is better
+                    return f"cycle time of the task {TASK}: {e}"
+                time.sleep(0.02)
+
+    def _set_watchdog(self):
+        """The scheduler creates it with F6 (the whole system reacts), so the class comes first. Not possible: the
+        task runs on without one, and the page says so."""
+        try:
+            if self.bus.read(WATCHDOG)["type"] != "CYCLE":
+                self.bus.create(WATCHDOG, {"type": "CYCLE"})
+            reaction = WATCHDOG + "/cyclic/error-reaction/"
+            self.bus.write(reaction + "error-class", {"type": "F0"})
+            self.bus.write(reaction + "configuration", {"type": "DISABLE"})
+            self.bus.write(reaction + "max-consecutive-errors", 1)
+            self.watchdog = "on"
+        except Exception as e:
+            self.watchdog = f"not set: {e}"
+
+    def _check_watchdog(self):
+        if self.watchdog.startswith("not set"):
+            self._set_watchdog()             # every few seconds, until it is
+            if self.watchdog == "on":
+                self.log("Watchdog of the scheduler task: on")
+        if self.watchdog != "on":
+            return
+        try:
+            if self.bus.read(WATCHDOG + "/cyclic/error-count") > 0:
+                self.watchdog = "tripped"
+                self.log(f"The watchdog stopped the scheduler task {TASK} (time slot missed): own timer")
+        except Exception:
+            pass                             # the scheduler is away: keep() registers again
 
     def _fail(self, error: str):
         if error != self.error:
