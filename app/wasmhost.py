@@ -29,6 +29,7 @@ INIT_FUEL = 2_000_000_000       # init (once, before OP): parses data files
 CYCLE_FUEL_DEFAULT = 20_000     # per cycle call, unless module.json says cycle_steps (capped)
 CYCLE_FUEL_MAX = 200_000        # 200 000 steps took 12.5 ms on the X3 (spike)
 NATIVE_LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cycle.so")
+TERMINALS_MAX = 64 * 1024       # bytes per device and direction
 NET_EXPORTS = ("net_open", "net_data", "net_close")     # needed with "tcp" in module.json (app/devnet.py)
 EXPORTS = ("memory", "alloc", "abi_version", "init", "transition", "cycle", "mailbox", "settings", "state")
 
@@ -211,11 +212,12 @@ class Instance:
         ex = self.inst.exports(self.store)
         self.mem = ex["memory"]
         self.f = {k: ex[k] for k in EXPORTS if k != "memory"}
-        for name in ("free",) + NET_EXPORTS:
+        for name in ("free", "terminals") + NET_EXPORTS:
             if name in ex:
                 self.f[name] = ex[name]          # optional
         self.out_ptr = self.in_ptr = 0
         self.out_len = self.in_len = 0
+        self.terms = {}               # "from"/"to" -> {"ptr", "len", "vars"}: the machine side (terminals())
         self.failed = ""              # why the device stopped (set by the cycle loop)
         self.errors = 0               # acyclic calls that trapped
 
@@ -259,6 +261,36 @@ class Instance:
         self.out_ptr = self.call("alloc", max(out_len, 1))
         self.in_ptr = self.call("alloc", max(in_len, 1))
         self.mem.write(self.store, inputs[:in_len], self.in_ptr)
+
+    def terminals(self) -> dict:
+        """The device's machine side: {"from": {"ptr", "len", "vars"}, "to": ...} ("from" the device to the machine).
+        The cycle loop copies these buffers without further checks, so they are checked here."""
+        self.terms = {}
+        if "terminals" not in self.f:
+            return self.terms
+        try:
+            t = json.loads(self._packed(self.call("terminals"))) or {}
+            size = self.mem.data_len(self.store)
+            for side in ("from", "to"):
+                s = t.get(side) or {}
+                ptr, n, rows = int(s.get("ptr") or 0), int(s.get("len") or 0), s.get("vars") or []
+                if not n or not rows:
+                    continue
+                if not 0 < n <= TERMINALS_MAX or ptr <= 0 or ptr + n > size:
+                    raise ValueError(f"{side}: bad buffer")
+                names = set()
+                for v in rows:
+                    off, bits = v["bitoffset"], v["bitsize"]
+                    if not isinstance(v["name"], str) or not v["name"] or v["name"] in names:
+                        raise ValueError(f"{side}: bad or repeated name {v['name']!r}")
+                    if not (isinstance(off, int) and isinstance(bits, int) and off >= 0 and bits > 0 and off + bits <= n * 8):
+                        raise ValueError(f"{side}: {v['name']} lies outside the buffer")
+                    names.add(v["name"])
+                self.terms[side] = {"ptr": ptr, "len": n, "vars": rows}
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            self.terms = {}
+            raise ModuleError(f"{self.pkg.name}: terminals: {e}") from e
+        return self.terms
 
     def transition(self, frm: int, to: int):
         r = self.call("transition", frm, to)
@@ -307,20 +339,25 @@ class NativeDevice(ctypes.Structure):
                 ("args", ctypes.c_void_p), ("res", ctypes.c_void_p),
                 ("out_ptr", ctypes.c_uint32), ("out_len", ctypes.c_uint32), ("in_ptr", ctypes.c_uint32),
                 ("in_len", ctypes.c_uint32), ("out_off", ctypes.c_uint32), ("in_off", ctypes.c_uint32),
+                ("from_ptr", ctypes.c_uint32), ("from_len", ctypes.c_uint32), ("from_off", ctypes.c_uint32),
+                ("to_ptr", ctypes.c_uint32), ("to_len", ctypes.c_uint32), ("to_off", ctypes.c_uint32),
                 ("fuel", ctypes.c_uint64), ("status", ctypes.c_int32)]
 
 
 class CycleLoop:
     """The cycle calls of all running devices; the images are the simulator's bytearrays (no copies)."""
 
-    def __init__(self, host: Host, devices: list, out_image: bytearray, in_image: bytearray, cycle_us: int):
-        """devices: (Instance, out_off, in_off) with the device's byte offsets in the images."""
+    def __init__(self, host: Host, devices: list, out_image: bytearray, in_image: bytearray, cycle_us: int,
+                 from_image: bytearray = None, to_image: bytearray = None):
+        """devices: (Instance, out_off, in_off, from_off, to_off) with the device's byte offsets in the images."""
         self.host, self.devices = host, devices
         self.out_c = (ctypes.c_uint8 * len(out_image)).from_buffer(out_image) if out_image else None
         self.in_c = (ctypes.c_uint8 * len(in_image)).from_buffer(in_image) if in_image else None
+        self.from_c = (ctypes.c_uint8 * len(from_image)).from_buffer(from_image) if from_image else None
+        self.to_c = (ctypes.c_uint8 * len(to_image)).from_buffer(to_image) if to_image else None
         self.out_image, self.in_image = out_image, in_image
         self.calls = []
-        for inst, out_off, in_off in devices:
+        for inst, *_ in devices:
             fc = FastCall(host, inst.store, inst.f["cycle"], 5)
             for i, v in enumerate((inst.out_ptr, inst.out_len, inst.in_ptr, inst.in_len, cycle_us)):
                 fc.params[i].of.i32 = v
@@ -342,11 +379,11 @@ class CycleLoop:
         addr = lambda name: ctypes.cast(getattr(ffi.dll, name), ctypes.c_void_p)   # raw C functions of libwasmtime
         lib.cy_init(addr("wasmtime_context_set_fuel"), addr("wasmtime_func_call"), addr("wasmtime_memory_data"),
                     addr("wasmtime_error_delete"), addr("wasm_trap_delete"))
-        lib.cy_cycle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+        lib.cy_cycle.argtypes = [ctypes.c_void_p, ctypes.c_int] + [ctypes.c_void_p] * 4
         lib.cy_cycle.restype = ctypes.c_int
         n = len(self.devices)
         self.devs = (NativeDevice * max(n, 1))()
-        for i, ((inst, out_off, in_off), fc) in enumerate(zip(self.devices, self.calls)):
+        for i, ((inst, out_off, in_off, from_off, to_off), fc) in enumerate(zip(self.devices, self.calls)):
             d = self.devs[i]
             d.ctx = ctypes.cast(inst.store._context(), ctypes.c_void_p)
             d.func = ctypes.addressof(inst.f["cycle"]._func)
@@ -354,6 +391,11 @@ class CycleLoop:
             d.args, d.res = ctypes.addressof(fc.params), ctypes.addressof(fc.results)
             d.out_ptr, d.out_len, d.in_ptr, d.in_len = inst.out_ptr, inst.out_len, inst.in_ptr, inst.in_len
             d.out_off, d.in_off = out_off, in_off
+            f, t = inst.terms.get("from"), inst.terms.get("to")
+            if f:
+                d.from_ptr, d.from_len, d.from_off = f["ptr"], f["len"], from_off
+            if t:
+                d.to_ptr, d.to_len, d.to_off = t["ptr"], t["len"], to_off
             d.fuel, d.status = inst.pkg.cycle_fuel, 0
         self.native = lib
 
@@ -361,24 +403,29 @@ class CycleLoop:
         """One bus cycle; returns the devices that failed in it: [(Instance, reason)]."""
         failed = []
         if self.native:
-            if self.native.cy_cycle(self.devs, len(self.devices), self.out_c, self.in_c):
-                for i, (inst, _, _) in enumerate(self.devices):
+            if self.native.cy_cycle(self.devs, len(self.devices), self.out_c, self.in_c, self.from_c, self.to_c):
+                for i, (inst, *_) in enumerate(self.devices):
                     st = self.devs[i].status
                     if st and not inst.failed:
                         inst.failed = "cycle: trap (step budget, memory or a fault in the module)" if st == 1 \
                             else "cycle: wasmtime error"
                         failed.append((inst, inst.failed))
             return failed
-        for (inst, out_off, in_off), fc in zip(self.devices, self.calls):
+        for (inst, out_off, in_off, from_off, to_off), fc in zip(self.devices, self.calls):
             if inst.failed:
                 continue
             try:
                 base = ctypes.addressof(inst.mem.data_ptr(inst.store).contents)
                 ctypes.memmove(base + inst.out_ptr, ctypes.addressof(self.out_c) + out_off, inst.out_len)
+                f, t = inst.terms.get("from"), inst.terms.get("to")
+                if t:
+                    ctypes.memmove(base + t["ptr"], ctypes.addressof(self.to_c) + to_off, t["len"])
                 inst.store.set_fuel(inst.pkg.cycle_fuel)
                 fc()
                 base = ctypes.addressof(inst.mem.data_ptr(inst.store).contents)
                 ctypes.memmove(ctypes.addressof(self.in_c) + in_off, base + inst.in_ptr, inst.in_len)
+                if f:
+                    ctypes.memmove(ctypes.addressof(self.from_c) + from_off, base + f["ptr"], f["len"])
             except Exception as e:
                 inst.failed = f"cycle: {e}".splitlines()[0]
                 failed.append((inst, inst.failed))
@@ -386,5 +433,5 @@ class CycleLoop:
 
     def close(self):
         """Release the image buffers (a bytearray cannot change size while ctypes holds it)."""
-        self.out_c = self.in_c = None
+        self.out_c = self.in_c = self.from_c = self.to_c = None
         self.native = None

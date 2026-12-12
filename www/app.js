@@ -368,10 +368,16 @@ async function loadSummary() {
 
 // ---------- process images ----------
 
-const imageHosts = { input: h("div"), output: h("div") };
-$("images").replaceChildren(
-  UI.section("Input process data", imageHosts.input, { key: "input", open: false }),
-  UI.section("Output process data", imageHosts.output, { key: "output", open: false }));
+// area -> [section title, what its values are, editable]
+const IMAGES = {
+  from_devices: ["Machine side: from the devices", "What the devices give the machine. Realtime data for the PLC (read): ecat-sim/realtime_data/from_devices"],
+  to_devices: ["Machine side: to the devices", "What the machine gives the devices. Realtime data for the PLC (write): ecat-sim/realtime_data/to_devices. Enter writes here too, until the PLC next changes a value", true],
+  input: ["Input process data", "What MOTION and the PLC read from the bus. Enter writes; an input with a terminal is set there, others may be overwritten by the device's module in the next cycle", true],
+  output: ["Output process data", "What MOTION and the PLC wrote to the bus"],
+};
+const imageHosts = Object.fromEntries(Object.keys(IMAGES).map((k) => [k, h("div")]));
+const loadImages = () => Object.keys(IMAGES).forEach(loadImage);
+$("images").replaceChildren(...Object.entries(IMAGES).map(([k, [title]]) => UI.section(title, imageHosts[k], { key: k, open: false })));
 
 async function loadImage(area) {
   const host = imageHosts[area];
@@ -379,22 +385,25 @@ async function loadImage(area) {
   if (host.querySelector(".ui-edit") && [...host.querySelectorAll(".ui-edit")].some((f) => f.uiBusy && f.uiBusy())) return;
   let vars;
   try { vars = await api("GET", "/image/" + area); } catch (e) { host.replaceChildren(h("p", { class: "hint" }, e.message)); return; }
-  host.replaceChildren(UI.table([
+  const [, hint, editable] = IMAGES[area];
+  const machine = area.endsWith("_devices");
+  host.replaceChildren(h("p", { class: "hint" }, hint), UI.table([
     { label: "Variable", hint: "Name in the memory map (device/variable)", get: (v) => v.name, cls: "ui-mono" },
     { label: "Offset", hint: "Bit offset in the area (byte.bit)", get: (v) => `${Math.floor(v.bitoffset / 8)}.${v.bitoffset % 8}`, num: true },
     { label: "Bits", hint: "Size in bits", get: (v) => String(v.bitsize), num: true },
     { label: "Type", hint: "Data type", get: (v) => v.type.split("/").pop() },
-    { label: "Value", hint: area === "input" ? "What MOTION and the PLC read; Enter writes" : "What MOTION and the PLC wrote",
-      get: (v) => area === "input" && !Array.isArray(v.value)
+    ...(machine ? [{ label: "Unit", hint: "Unit of the value (a drive's: from its parameter file)", get: (v) => v.unit || "" }] : []),
+    { label: "Value", hint, get: (v) => editable && !Array.isArray(v.value)
         ? UI.field(typeof v.value === "boolean" ? v.value : String(v.value), async (t) => {
           const value = typeof v.value === "boolean" ? (t === true || t === "true") : Number(t);
+          if (typeof value === "number" && !Number.isFinite(value)) throw new Error("a number is expected");
           if (typeof value === "number" && !Number.isInteger(value) && !/real/.test(v.type)) throw new Error("a whole number is expected");
-          await api("PUT", "/image/input", { name: v.name, value });
+          await api("PUT", "/image/" + area, { name: v.name, value });
         }, { hint: `Value of ${v.name}` })
         : text(v.value), cls: "ui-mono" },
   ], vars, { filter: "Shows only variables containing this text", key: (v) => v.name }));
 }
-document.querySelectorAll("details").forEach((d) => d.addEventListener("toggle", () => { loadImage("input"); loadImage("output"); }));
+document.querySelectorAll("details").forEach((d) => d.addEventListener("toggle", loadImages));
 
 // ---------- polling ----------
 
@@ -417,4 +426,4 @@ every(3000, () => loadBus().catch(() => {}));
 loadSummary().catch((e) => banner(e.message));
 every(1000, pollLog);
 every(3000, poll);
-every(2000, () => { loadImage("input"); loadImage("output"); });
+every(2000, loadImages);

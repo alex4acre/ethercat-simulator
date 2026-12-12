@@ -22,7 +22,7 @@ import json
 import threading
 import time
 
-from app import shm
+from app import machine, shm
 from app.master import Master
 from app.soe_drive import SoeDrive
 
@@ -109,6 +109,8 @@ class Sim:
         if self.master and (data_dir or builtin_dir):
             from app.devices import DeviceSet
             self.devices = DeviceSet(self.master, self.images, data_dir, builtin_dir, log=app_log, cache_dir=cache_dir)
+            self.areas.update(self.devices.areas)          # the machine side: from_devices, to_devices
+            self.nodes.update({p: dict(n, kind="node", meta=None) for p, n in machine.nodes(self.areas).items()})
         self.drives = self._drives()      # bus position -> SoeDrive (0.1.2 behaviour, devices without a module)
 
     def _recorded_config(self, rpos) -> dict:
@@ -216,7 +218,7 @@ class Sim:
 
     def served_paths(self) -> list:
         """The recorded node paths the app registers (the realtime areas themselves come from the library)."""
-        area_paths = {RT + k + s for k in self.areas for s in AREA_NODES}
+        area_paths = {a["base"] + s for a in self.areas.values() for s in AREA_NODES}
         return sorted(p for p in self.nodes if p and p not in area_paths)
 
     def ops(self, path: str) -> dict:
@@ -564,7 +566,7 @@ class Sim:
             out = {}
             for k in ("input", "output"):
                 m = self.master.memory_map(k)
-                out[k] = {"size": self.master.in_size if k == "input" else self.master.out_size,
+                out[k] = {"base": RT + k, "size": self.master.in_size if k == "input" else self.master.out_size,
                           "type": shm.INPUT if k == "input" else shm.OUTPUT,
                           "vars": {v["name"]: v for v in m["variables"]}, "revision": m["revision"], "map_json": m}
             return out
@@ -574,14 +576,14 @@ class Sim:
             m = (self.rec.nodes.get(RT + k + "/map") or {})
             if not info or not m.get("fbs"):
                 continue
-            out[k] = {"size": info["sizeBytes"], "type": shm.INPUT if info["type"] == "Input" else shm.OUTPUT,
+            out[k] = {"base": RT + k, "size": info["sizeBytes"], "type": shm.INPUT if info["type"] == "Input" else shm.OUTPUT,
                       "vars": {v["name"]: v for v in m["json_value"]["variables"]},
                       "revision": m["json_value"].get("revision", 0), "map_fbs": m["fbs"]}
         return out
 
     def _rt_var(self, path):
         for k, a in self.areas.items():
-            prefix = RT + k + "/data/"
+            prefix = a["base"] + "/data/"
             if path.startswith(prefix) and path[len(prefix):] in a["vars"]:
                 return k, a["vars"][path[len(prefix):]]
         return None
@@ -617,6 +619,12 @@ class Sim:
         with self.lock:
             self.images[area][:] = data
 
+    def set_input(self, name: str, value) -> Answer:
+        """The page sets a device's input. An input wired to a terminal is set there (the module copies it to the
+        bus every cycle); one the module doesn't offer as a terminal is set in the process image."""
+        area = "to_devices" if name in self.areas.get("to_devices", {}).get("vars", {}) else "input"
+        return self.write(self.areas[area]["base"] + "/data/" + name, value)
+
     def output_changes(self, old: bytes, new: bytes) -> dict:
         """Output variables whose value differs between two images: name -> (old, new)."""
         out = {}
@@ -630,7 +638,7 @@ class Sim:
         with self.lock:
             img = bytes(self.images[area])
         return [{"name": n, "bitoffset": v["bitoffset"], "bitsize": v["bitsize"], "type": v.get("type", ""),
-                 "value": shm.get(img, v)} for n, v in sorted(self.areas[area]["vars"].items(),
+                 "unit": (v.get("metadata") or {}).get("unit", ""), "value": shm.get(img, v)} for n, v in sorted(self.areas[area]["vars"].items(),
                                                               key=lambda x: x[1]["bitoffset"])]
 
 

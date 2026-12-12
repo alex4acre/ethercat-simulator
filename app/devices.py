@@ -20,7 +20,7 @@ import glob
 import json
 import os
 
-from app import devnet, wasmhost
+from app import devnet, machine, wasmhost
 
 STATES = {"INIT": 1, "PREOP": 2, "SAFEOP": 4, "OP": 8}
 UP = [1, 2, 4, 8]
@@ -67,6 +67,8 @@ class DeviceSet:
         self.packages = []
         self.host = None
         self.loop = None
+        self.areas = {}               # the machine side (app/machine.py); its images are added to images
+        self.pull = {}                # position -> (Instance, offset): terminals copied after a state change
         self.error = ""
         if not wasmhost.available():
             self.error = "wasmtime is not available: devices run without modules"
@@ -201,13 +203,21 @@ class DeviceSet:
                 run.inst.init(self.init_config(run), out_len, in_len, current)
                 for a, b in ((1, 2), (2, 4), (4, 8)):
                     run.inst.transition(a, b)
+                run.inst.terminals()
                 run.status, run.error = "running", ""
-                loop_devices.append((run.inst, out_off, in_off))
+                loop_devices.append((run, out_off, in_off))
             except wasmhost.ModuleError as e:
                 run.status, run.error, run.inst = "failed", str(e), None
         if loop_devices:
-            self.loop = wasmhost.CycleLoop(self.host, loop_devices, self.images["output"], self.images["input"],
-                                           self.bus.cycle_us)
+            self.areas, offs = machine.areas([(run.device.name, run.inst.terms) for run, _, _ in loop_devices])
+            for k, a in self.areas.items():
+                self.images[k] = bytearray(a["size"])
+            self.loop = wasmhost.CycleLoop(
+                self.host, [(run.inst, o, i, f, t) for (run, o, i), f, t in zip(loop_devices, offs["from"], offs["to"])],
+                self.images["output"], self.images["input"], self.bus.cycle_us,
+                self.images.get("from_devices"), self.images.get("to_devices"))
+            self.pull = {run.device.position: (run.inst, f) for (run, _, _), f in zip(loop_devices, offs["from"])
+                         if run.inst.terms.get("from")}
 
     def listen(self, lock, address=devnet.device_ip):
         """Open the TCP ports of the running devices; lock = the simulator's, held around every module call."""
@@ -241,6 +251,10 @@ class DeviceSet:
             try:
                 for a, b in steps(frm, to):
                     run.inst.transition(a, b)
+                if pos in self.pull:           # no cycles below SafeOp: the machine must see the outputs go off
+                    inst, off = self.pull[pos]
+                    t = inst.terms["from"]
+                    self.images["from_devices"][off:off + t["len"]] = inst.mem.read(inst.store, t["ptr"], t["ptr"] + t["len"])
             except wasmhost.ModuleError as e:
                 run.status, run.error = "failed", str(e)
                 self.log(f"{run.device.name}: {e}")

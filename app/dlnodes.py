@@ -55,7 +55,7 @@ class DlNodes:
         for k, a in self.sim.areas.items():
             try:
                 map_fbs = a.get("map_fbs") or fbs.memory_map(a["map_json"])
-                self.areas[k] = shm.RtArea(self.system.factory(), self.provider, RT + k, a["size"], a["type"],
+                self.areas[k] = shm.RtArea(self.system.factory(), self.provider, a["base"], a["size"], a["type"],
                                            map_fbs, a["revision"])
                 self.status["areas"][k] = f"{a['size']} bytes, {len(a['vars'])} variables"
             except Exception as e:
@@ -99,18 +99,25 @@ class DlNodes:
     # --- realtime ---------------------------------------------------------------------------------------
 
     def _cycle(self):
-        """Every cycle: simulated devices update the input image; Sim's input image -> input area; output area ->
-        Sim's output image, changes logged."""
+        """Every cycle: to_devices area -> Sim; simulated devices update the images; Sim's input and from_devices
+        images -> their areas; output area -> Sim's output image, changes logged."""
         period = self.cycle_ms / 1000.0
         last_out = self.sim.image("output") if "output" in self.areas else b""
+        last_to = self.sim.image("to_devices") if "to_devices" in self.areas else b""
         logged, window = 0, time.monotonic()
         suppressed = 0
         nxt = time.monotonic()
         while not self._stop.is_set():
             try:
-                self.sim.cycle()                 # simulated drives: status word, actual values, commands
-                if "input" in self.areas:
-                    self.areas["input"].write(self.sim.image("input"))
+                if "to_devices" in self.areas:   # the machine side first, so it is in this cycle's inputs
+                    to = self.areas["to_devices"].read()
+                    if to != last_to:            # unchanged: values set through the nodes or the page stay
+                        self.sim.set_image("to_devices", to)
+                        last_to = to
+                self.sim.cycle()                 # simulated devices: status word, actual values, commands, I/O
+                for k in ("input", "from_devices"):
+                    if k in self.areas:
+                        self.areas[k].write(self.sim.image(k))
                 if "output" in self.areas:
                     out = self.areas["output"].read()
                     if out != last_out:

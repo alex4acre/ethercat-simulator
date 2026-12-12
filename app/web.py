@@ -10,7 +10,8 @@ active configuration's load/save hooks: app/framework/web.py).
   GET    /summary               calls per operation and node
   GET    /report                everything for the test in one JSON file (also saved next to the access log)
   GET    /image/<input|output>  process image variables with their values
-  PUT    /image/input           {"name", "value"}: set an input variable (e.g. a drive's status word)
+  GET    /image/<from_devices|to_devices>   the machine side's signals (app/machine.py) with their values
+  PUT    /image/<input|to_devices>   {"name", "value"}: set an input; one wired to a terminal is set there
   GET    /config, PATCH /config settings (cycle_ms)
   GET    /bus                   the bus (ENI source, devices) and its modules
   PUT    /bus                   {"eni_b64", "ini_b64"}: a new ENI (+ ini) for the bus      (rw.modules)
@@ -71,8 +72,8 @@ class RequestHandler(ApiHandler):
         ("DELETE", r"/log", "clear_log"),
         ("GET", r"/summary", "get_summary"),
         ("GET", r"/report", "get_report"),
-        ("GET", r"/image/(input|output)", "get_image"),
-        ("PUT", r"/image/input", "put_input"),
+        ("GET", r"/image/(input|output|from_devices|to_devices)", "get_image"),
+        ("PUT", r"/image/(input|to_devices)", "put_input"),
         ("GET", r"/config", "get_config"),
         ("PATCH", r"/config", "patch_config"),
         ("GET", r"/bus", "get_bus"),
@@ -180,17 +181,16 @@ class RequestHandler(ApiHandler):
 
     def get_image(self, area):
         if area not in core.sim.areas:
-            raise HttpError(404, f"no {area} area in the recording")
+            raise HttpError(404, "no simulated device has such signals" if "devices" in area else f"no {area} area in the recording")
         self.send_json(200, core.sim.variables(area))
 
-    def put_input(self):
+    def put_input(self, area):
         self.need("rw")
         d = self.read_json()
         name = d.get("name")
-        if "input" not in core.sim.areas or name not in core.sim.areas["input"]["vars"]:
-            raise HttpError(404, f"no input variable {name!r}")
-        from app.sim import RT
-        a = core.sim.write(RT + "input/data/" + name, d.get("value"))
+        if name not in core.sim.areas.get(area, {}).get("vars", {}):
+            raise HttpError(404, f"no variable {name!r} in {area}")
+        a = core.sim.set_input(name, d.get("value"))
         if a.result != "OK":
             raise HttpError(400, a.note or a.result)
         self.send_json(200, {"name": name, "value": d.get("value")})

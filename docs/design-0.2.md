@@ -298,6 +298,22 @@ there is no snap build for module work.
 - `slave_online_info.alStatus`, `slave_state`, `Master/States.*` and the WkcValid bits follow.
 - Every rebuild of the bus (module, ENI, data file) starts in Op again.
 
+### 4.7 Terminals: the machine side (0.5.0)
+
+User's decision 2026-12-11: the simulator stays a simulator of the bus and its devices. It has no rules and no links
+between devices; it exposes the devices' terminals in realtime and the machine's behaviour is programmed outside (PLC or another app).
+
+- Optional export `terminals() -> i64` (JSON, pointer << 32 | length; ABI still 1), called once after `init`:
+  `{"from": {"ptr", "len", "vars": [{"name", "type", "bitoffset", "bitsize", "unit", "description"}]}, "to": {...}}`.
+  `from` = the device to the machine, `to` = the machine to the device. The buffers lie in the module's memory and stay
+  where they are; the host checks them (inside the memory, at most 64 KB each, variables inside the buffer).
+- The native loop copies `to` in before each `cycle` and `from` out after it. After a state change `from` is copied
+  too, because below SafeOp there are no cycles.
+- `app/machine.py` joins all devices into two areas (each device on an 8 byte boundary, names
+  `<device>/<terminal>`): `ecat-sim/realtime_data/from_devices` (type Input) and `to_devices` (type Output). The revision follows the layout.
+- `to_devices`: the area's content replaces the simulator's copy whenever it changes. So values set through the nodes or
+  the page stay until the PLC next changes something.
+
 ## 5. Modules shipped with the app
 
 They are ordinary module files in the app's defaults. Uploading a newer version replaces them.
@@ -325,7 +341,15 @@ The behaviour proven in 0.1.2, moved to Rust:
 - **Physics on** (0.3, see §7): position and velocity loop with the gains from the .par, the load model from the
   settings, and limits checked with the drive's F-errors.
 
-### 5.2 io-coupler: XB-EC-12 with XI modules
+### 5.2 generic-io (0.5.0)
+
+One module for all I/O: the channels come from the ENI, each is a terminal (§4.7). Status values are recognised by name
+(`status_of` in its `lib.rs`) and sent as a healthy device sends them. It is picked for every Rexroth device (vendor 36) no
+other module fits better; others are assigned on the page. No mailbox: CoE (below) is a later step.
+
+The earlier plan, of which CoE and the slots are still open:
+
+### 5.2b io-coupler: XB-EC-12 with XI modules (plan)
 
 - **Data:** the ESI files of the coupler and of the XI modules: io-config's ESIs XB-EC-12, XI110116, XI112108,
   XI211116, XI422202, XI522001, XI190202, …
@@ -384,8 +408,8 @@ load            J · dv/dt = T_cmd − b·v − T_coulomb·sign(v) − T_gravity
 - **Scaling:** position units and the motor/feed constants come from the .par (S-0-0076…0079, S-0-0103, S-0-0121…0123).
 - **Settings per device:** physics on/off, inertia, friction (viscous, Coulomb), gravity torque.
 
-Coupling devices to each other (a sensor that switches at an axis position, a conveyor) needs data passing between
-modules through the core. That is a later step, and it will be designed when the single-axis model works.
+Coupling devices to each other (a sensor that switches at an axis position, a conveyor) is done outside, in the PLC,
+through the terminals (§4.7).
 
 ## 8. The page
 
@@ -466,9 +490,13 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.4.0 | EtherCAT states of master and devices (§4.6): page buttons, slave_state, alStatus, SafeOp/Init behaviour |
 | later | physics in soe-servo |
 | 0.3.0 | S/IP in soe-servo 1.1.0 for DRIVE Connect, live values (§4.3 network ports, §12) |
-| later | cia402; module-to-module data |
+| 0.5.0 | generic-io 1.0.0, terminals as realtime areas for the PLC (§4.7), soe-servo 1.3.0 |
+| later | CoE for I/O devices; cia402 |
 
 ## 12. Open points
+
+-1. **The PLC on the two terminal areas (0.5.0)** is not tested on a ctrlX yet, only with a memory user of the real library on
+   the VM: whether PLC Engineering offers areas under `ecat-sim/`, and the delay on the X3.
 
 0. **EtherCAT states, not confirmed on the real master** (0.4.0): its error for SoE/CoE in Init; whether it refuses a
    device state above its own; whether Op -> Init in one request is stepped the same way; what WkcValidIn/Out do with

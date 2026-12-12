@@ -121,6 +121,75 @@ def check_flatbuffers():
         check(maps >= 2 and not map_diff, f"{eni}: memory maps from the ENI = recorded ({maps} same, {map_diff} different)")
 
 
+def check_machine(core, system, bus):
+    """The machine side with I/O on the bus, as a PLC would use it: two more areas, opened as a memory user; a signal
+    all the way there and back, and how long that takes."""
+    from app import shm
+    from app.machine import BASE
+    folder = os.path.join(os.path.dirname(DATA), "..", "..", "recordings", "x3-22-1209")
+    with open(os.path.join(folder, "master-22.xml"), "rb") as x, open(os.path.join(folder, "master-22.ini"), "rb") as i:
+        core.put_eni(x.read(), i.read())
+    time.sleep(1.0)
+    st = core.dl.status
+    check(not st["rejected"] and all("not created" not in v for v in st["areas"].values()), f"I/O bus: areas {st['areas']}, refused nodes {st['rejected'][:3]}")
+    a = core.sim.areas
+    for k in ("from_devices", "to_devices"):
+        info, m = bus.read(BASE + k + "/info"), bus.read(BASE + k + "/map")
+        check(info.get("sizeBytes") == a[k]["size"] and info.get("type") == ("Input" if k == "from_devices" else "Output")
+              and len(m.get("variables", [])) == len(a[k]["vars"]), f"{k}: {info.get('type')}, {info.get('sizeBytes')} bytes, {len(m.get('variables', []))} variables")
+    users = {}
+    for k, path in (("from", BASE + "from_devices"), ("to", BASE + "to_devices"), ("in", RT + "input"), ("out", RT + "output")):
+        lib, users[k], r = open_user(system, path)
+        check(r == 0, f"open {path} as a user ({r})")
+    time.sleep(0.2)
+    areas = {"from": a["from_devices"], "to": a["to_devices"], "in": a["input"], "out": a["output"]}
+
+    def put(k, name, value):
+        img = bytearray(areas[k]["size"])
+        shm.put(img, areas[k]["vars"][name], value)
+        return user_access(lib, users[k], areas[k]["revision"], areas[k]["size"], bytes(img))[0]
+
+    def get(k, name):
+        r, data = user_access(lib, users[k], areas[k]["revision"], areas[k]["size"])
+        return shm.get(data, areas[k]["vars"][name]) if r == 0 else f"error {r}"
+
+    def until(k, name, value, seconds=1.0):
+        t = time.monotonic()
+        while time.monotonic() - t < seconds:
+            if get(k, name) == value:
+                return (time.monotonic() - t) * 1000
+            time.sleep(0.0002)
+        return None
+    # output: the machine program writes the bus, the simulation program sees the terminal; input: the other way
+    delays = {"output": [], "input": []}
+    for n in range(40):
+        on = n % 2 == 0
+        put("out", "XI112108/Out_Channel_5.Value", on)
+        delays["output"].append(until("from", "XI112108/Out_Channel_5.Value", on))
+        put("to", "XI112108/In_Channel_6.Value", on)
+        delays["input"].append(until("in", "XI112108/In_Channel_6.Value", on))
+        time.sleep(0.0013 * (n % 4))
+    for k, d in delays.items():
+        ok = None not in d
+        check(ok, f"I/O {k} through the simulator, 40 changes: " + (f"mean {sum(d) / len(d):.1f} ms, longest {max(d):.1f} ms (4 ms cycle)" if ok else str(d)))
+    # the same signals as Data Layer nodes
+    node = BASE + "to_devices/data/XI112108/In_Channel_2.Value"
+    bus.write(node, True)
+    time.sleep(0.05)
+    check(bus.read(RT + "input/data/XI112108/In_Channel_2.Value") is True, "an input set through its Data Layer node")
+    check(get("in", "XI112108/In_Channel_2.Value") is True, "... reaches the bus and stays")
+    drive = "ctrlX_DRIVE_XCS2_F_H_SoE_"
+    v = bus.read(BASE + f"from_devices/data/{drive}/Position")
+    check(isinstance(v, float), f"the drive's position as a node: {v}")
+    row = next(x for x in bus.read(BASE + "from_devices/map")["variables"] if x["name"] == drive + "/Position")
+    check((row.get("metadata") or {}).get("unit") == "mm", f"its row in the memory map: {row}")
+    v = bus.read(BASE + "from_devices/data/XI522001/Transmit_data.Value")
+    check(isinstance(v, list) and len(v) == 30, f"an array terminal as a node: {v}")
+    check({"from_devices", "to_devices"} <= set(bus.browse(BASE.rstrip("/"))), "browse ecat-sim/realtime_data")
+    for u in users.values():
+        lib.DLR_factoryCloseMemory(system.factory().get_handle(), u)
+
+
 def main():
     check_flatbuffers()
     system = ctrlxdatalayer.system.System("")
@@ -139,7 +208,7 @@ def main():
         check(st["nodes"] == len(core.sim.served_paths()) and not st["rejected"], f"nodes served: {st['nodes']}, refused: {st['rejected'][:5]}")
         own = [t for t in core.sim.rec.types if not t.startswith("types/datalayer/")]
         check(st["types"] == len(own), f"types registered: {st['types']} of {len(own)} (types/datalayer/* are the broker's)")
-        check(all("not created" not in v for v in st["areas"].values()) and len(st["areas"]) == 2, f"areas: {st['areas']}")
+        check(all("not created" not in v for v in st["areas"].values()) and len(st["areas"]) == 4, f"areas: {st['areas']}")
         check(st["catch_all"] == "registered", f"catch-all: {st['catch_all']}")
 
         kids = bus.browse(MASTER.rstrip("/"))
@@ -295,6 +364,7 @@ def main():
         check(len(core.sim.master.bus.devices) == 3 and core.dl.status["areas"].get("input", "").startswith("240 bytes"),
               f"bus rebuilt from the download: {len(core.sim.master.bus.devices)} devices, areas {core.dl.status['areas']}")
         check(bus.read(state).get("response", {}).get("currentState") == "op", "master back in op")
+        check_machine(core, system, bus)
         st = core.dl.status
         rep = core.report()
         check(rep["accesses"] and "motion/state/opstate" in rep["motion_snapshot"] and os.path.exists(rep["saved_as"]),

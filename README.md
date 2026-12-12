@@ -54,6 +54,24 @@ device (Details); the same through the Data Layer with `admin/fieldbus_status/ma
 master, not higher. SafeOp: inputs work, the drives ignore the outputs. Below SafeOp: no process data. Init: no mailbox,
 so no SoE/CoE and no DRIVE Connect. soe-servo 1.2.0 also shows the limits of bit values and lists.
 
+**0.5.0: I/O and the machine side.** New module `generic-io`: any Rexroth I/O device in the ENI, with whatever channels
+it has there. What is wired to the devices on a real machine is now realtime data of the app's own, for a PLC program
+(or any app) that simulates the machine:
+
+| Area | PLC | Contents |
+| --- | --- | --- |
+| `ecat-sim/realtime_data/from_devices` | reads | I/O output channels; per drive `Position`, `Velocity` (LREAL, units of its .par), `Enabled`, `Following` |
+| `ecat-sim/realtime_data/to_devices` | writes | I/O input channels; per drive `Torque` (LREAL, % as S-0-0084) |
+
+Output: machine program -> EtherCAT output -> simulated device -> `from_devices` -> simulation program. Input: simulation
+program -> `to_devices` -> simulated device -> EtherCAT input -> machine program. The simulator only carries the values;
+the logic is in the PLC. Names are `<device>/<channel>` as in the ENI; nothing has to be added to the ENI for them, and
+they change when the bus changes. Single values are also nodes (`.../from_devices/data/...`, `.../to_devices/data/...`)
+and on the page ("Machine side"). In SafeOp and below the outputs are off there. A device's own status (supply voltages,
+`Periphery_voltage_ok`, `Error`, overload bits) is not wired: it reports a healthy device, or per its settings
+"Periphery supply present" and "Error". No CoE for I/O devices yet. Measured on the VM with the real library (4 ms cycle): output 7 ms, input
+4 ms on average; single values up to 49 ms while the VM was busy (the app's loop is not hard realtime).
+
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
 the EtherCAT master app is NOT installed.
 
@@ -88,9 +106,10 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `app/soe_drive.py` | the 0.1.2 SoE drive in Python (fallback when wasmtime is missing) |
 | `app/eni.py`, `app/master.py`, `app/fbs.py` | ENI/ini parser; the master's layout, configuration and online info from it; flatbuffer builders |
 | `app/wasmhost.py`, `app/devices.py` | WebAssembly host (packages, compile cache, instances, cycle loop); devices and their modules |
+| `app/machine.py` | the machine side: layout and nodes of `from_devices` and `to_devices` from the modules' terminals |
 | `app/devnet.py`, `tools/sip_probe.py` | TCP ports for the modules, one address per device; stand-alone S/IP probe (a drive for DRIVE Connect from a VM) |
 | `native/cycle.c` | the native cycle loop (`app/_cycle.so`) |
-| `modules/` | `sdk/ecsm.rs` (module helper, no crates), `soe-servo/`, `build.sh` (compiles in the 24.04 container with rustc-1.97, zips to `app/data/modules`) |
+| `modules/` | `sdk/ecsm.rs` (module helper, no crates), `soe-servo/`, `generic-io/`, `build.sh` (compiles in the 24.04 container with rustc-1.97, zips to `app/data/modules`) |
 | `app/data/` | built-in bus (`default-eni.*`), modules, default device files (XCS2 .par) |
 | `tools/` | recording tools: `ecat_record.py` (REST), `dl_record.py` + `dl_json.py` (Data Layer client, run in a 24.04 container), `drive_dump.py` (SoE/CoE over the bus), `par_to_soe.py` (SoE parameters from a .par file), `args_record.py` (device calls), `make_recording.py` (merge -> app/data/master.jsonl) |
 | `app/provider.py` | the app's own Data Layer nodes |

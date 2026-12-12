@@ -10,8 +10,12 @@
 Stop the backend and geckodriver by PID afterwards.
 """
 
+import base64
+import json
 import os
 import sys
+import time
+import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 import app  # noqa: E402
@@ -115,6 +119,24 @@ dc.key = ''; dcBusChanged();""")
     widths = b.js("return [...document.querySelectorAll('#driveconnect .ui-sec-btns .ui-btn')].map((x) => x.getBoundingClientRect().width)")
     b.check(len(set(round(w) for w in widths)) == 1, f"DRIVE Connect buttons one width {widths}")
     b.check(not b.js("return [...document.querySelectorAll('button, input, a.ui-btn')].filter((e) => e.offsetParent && !e.title && !(e.closest('[title]'))).map((e) => e.outerHTML.slice(0, 80))"), "every control has a hover hint")
+    # the machine side with I/O on the bus (0.5.0); last, because the bus is another one afterwards
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "recordings", "x3-22-1209")
+    eni = base64.b64encode(open(os.path.join(folder, "master-22.xml"), "rb").read()).decode()
+    req = urllib.request.Request(URL + "api/v1/bus", json.dumps({"eni_b64": eni}).encode(), {"Authorization": "Bearer dev", "Content-Type": "application/json"}, method="PUT")
+    b.check(len(json.load(urllib.request.urlopen(req))["devices"]) == 8, "a bus with I/O uploaded")
+    b.check(b.until("document.querySelector('#bus').textContent.includes('XI112108')", timeout=10), "the bus lists the I/O modules")
+    sec = "[...document.querySelectorAll('#images details')].find((d) => d.textContent.includes('%s'))"
+    to = sec % "Machine side: to the devices"
+    row = "[...(" + to + ").querySelectorAll('tbody tr')].find((r) => r.textContent.includes('XI112108/In_Channel_3.Value'))"
+    b.check(b.until(row + " !== undefined", timeout=10), "to the devices: the digital inputs are listed")
+    b.check(b.until("(" + sec % "Machine side: from the devices" + ").textContent.includes('ctrlX_DRIVE_XCS2_F_H_SoE_/Position') && (" + sec % "Machine side: from the devices" + ").textContent.includes('mm')"), "from the devices: the drive's position in mm")
+    b.js("const f = " + row + ".querySelector('select, input'); if (f.type === 'checkbox') f.click(); else { f.value = 'true'; f.dispatchEvent(new Event('change', {bubbles: true})); }")
+    time.sleep(1)
+    req = urllib.request.Request(URL + "api/v1/image/to_devices", headers={"Authorization": "Bearer dev"})
+    b.check(next(v["value"] for v in json.load(urllib.request.urlopen(req)) if v["name"] == "XI112108/In_Channel_3.Value") is True, "an input switched on the page")
+    b.js("(" + to + ").scrollIntoView()")
+    b.shot("machine")
+    b.check(not b.js("return [...document.querySelectorAll('button, input, select')].filter((e) => e.offsetParent && !e.title && !(e.closest('[title]'))).map((e) => e.outerHTML.slice(0, 80))"), "every control has a hover hint (I/O bus)")
 finally:
     b.close()
     code = b.finish()

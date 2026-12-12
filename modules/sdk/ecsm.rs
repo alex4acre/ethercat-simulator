@@ -372,15 +372,28 @@ pub struct Var {
     pub bitoffset: usize,
     pub bitsize: usize,
     pub signed: bool,
+    /// Data Layer type, e.g. "types/plc/bit"
+    pub typ: String,
 }
 
 impl Var {
+    /// The bytes it occupies, when it starts and ends on byte boundaries (then no bit by bit copy is needed).
+    fn bytes(&self, len: usize) -> Option<core::ops::Range<usize>> {
+        let (start, n) = (self.bitoffset / 8, self.bitsize / 8);
+        (self.bitoffset % 8 == 0 && self.bitsize % 8 == 0 && n <= 8 && start + n <= len).then(|| start..start + n)
+    }
     pub fn get(&self, buf: &[u8]) -> i64 {
         let mut v: u64 = 0;
-        for i in 0..self.bitsize.min(64) {
-            let b = self.bitoffset + i;
-            if b / 8 < buf.len() && buf[b / 8] & (1 << (b % 8)) != 0 {
-                v |= 1 << i;
+        if let Some(r) = self.bytes(buf.len()) {
+            for b in buf[r].iter().rev() {
+                v = v << 8 | *b as u64;
+            }
+        } else {
+            for i in 0..self.bitsize.min(64) {
+                let b = self.bitoffset + i;
+                if b / 8 < buf.len() && buf[b / 8] & (1 << (b % 8)) != 0 {
+                    v |= 1 << i;
+                }
             }
         }
         if self.signed && self.bitsize < 64 && self.bitsize > 0 && v & (1 << (self.bitsize - 1)) != 0 {
@@ -390,6 +403,12 @@ impl Var {
     }
     pub fn put(&self, buf: &mut [u8], value: i64) {
         let v = value as u64;
+        if let Some(r) = self.bytes(buf.len()) {
+            for (i, b) in buf[r].iter_mut().enumerate() {
+                *b = (v >> (8 * i)) as u8;
+            }
+            return;
+        }
         for i in 0..self.bitsize.min(64) {
             let b = self.bitoffset + i;
             if b / 8 < buf.len() {
@@ -400,6 +419,80 @@ impl Var {
                 }
             }
         }
+    }
+}
+
+fn is_signed(t: &str) -> bool {
+    ["types/plc/sint", "types/plc/int", "types/plc/dint", "types/plc/lint"].contains(&t)
+}
+
+/// Copy a variable to another of the same size, as it is (also arrays and reals).
+pub fn copy(src: &Var, from: &[u8], dst: &Var, to: &mut [u8]) {
+    let bits = src.bitsize.min(dst.bitsize);
+    if src.bitoffset % 8 == 0 && dst.bitoffset % 8 == 0 && bits % 8 == 0 {
+        let (a, b, n) = (src.bitoffset / 8, dst.bitoffset / 8, bits / 8);
+        if a + n <= from.len() && b + n <= to.len() {
+            to[b..b + n].copy_from_slice(&from[a..a + n]);
+        }
+        return;
+    }
+    for i in 0..bits {
+        let (a, b) = (src.bitoffset + i, dst.bitoffset + i);
+        if a / 8 < from.len() && b / 8 < to.len() {
+            if from[a / 8] & (1 << (a % 8)) != 0 {
+                to[b / 8] |= 1 << (b % 8);
+            } else {
+                to[b / 8] &= !(1 << (b % 8));
+            }
+        }
+    }
+}
+
+/// The device's terminals: its machine side, which the core shows to the PLC and other apps as realtime data
+/// (ecat-sim/realtime_data/from_devices and to_devices). Declare them in init, return them from
+/// Device::terminals; the core copies `to` in before every cycle and `from` out after it.
+#[derive(Default)]
+pub struct Terminals {
+    pub from_buf: Vec<u8>,
+    pub to_buf: Vec<u8>,
+    from: Vec<(Var, String, String)>,
+    to: Vec<(Var, String, String)>,
+}
+
+impl Terminals {
+    fn place(buf: &mut Vec<u8>, list: &mut Vec<(Var, String, String)>, name: &str, typ: &str, bits: usize, unit: &str, text: &str) -> Var {
+        let end = list.last().map_or(0, |(v, _, _)| v.bitoffset + v.bitsize);
+        // bits side by side, everything else aligned to its own size (at most 8 bytes)
+        let align = if bits < 8 { 1 } else { bits.next_power_of_two().min(64) };
+        let v = Var { name: name.to_string(), bitoffset: (end + align - 1) / align * align, bitsize: bits, signed: is_signed(typ), typ: typ.to_string() };
+        buf.resize((v.bitoffset + bits + 7) / 8, 0);
+        list.push((v.clone(), unit.to_string(), text.to_string()));
+        v
+    }
+    /// A signal from the device to the machine (an I/O output, a drive's position).
+    pub fn add_from(&mut self, name: &str, typ: &str, bits: usize, unit: &str, text: &str) -> Var {
+        Self::place(&mut self.from_buf, &mut self.from, name, typ, bits, unit, text)
+    }
+    /// A signal from the machine to the device (an I/O input, a load torque).
+    pub fn add_to(&mut self, name: &str, typ: &str, bits: usize, unit: &str, text: &str) -> Var {
+        Self::place(&mut self.to_buf, &mut self.to, name, typ, bits, unit, text)
+    }
+    pub fn describe(&self) -> Json {
+        let side = |buf: &Vec<u8>, list: &Vec<(Var, String, String)>| {
+            Json::obj(vec![
+                ("ptr", Json::num(buf.as_ptr() as usize as f64)),
+                ("len", Json::num(buf.len() as f64)),
+                ("vars", Json::Arr(list.iter().map(|(v, unit, text)| Json::obj(vec![
+                    ("name", Json::str(&v.name)),
+                    ("type", Json::str(&v.typ)),
+                    ("bitoffset", Json::num(v.bitoffset as f64)),
+                    ("bitsize", Json::num(v.bitsize as f64)),
+                    ("unit", Json::str(unit)),
+                    ("description", Json::str(text)),
+                ])).collect())),
+            ])
+        };
+        Json::obj(vec![("from", side(&self.from_buf, &self.from)), ("to", side(&self.to_buf, &self.to))])
     }
 }
 
@@ -426,7 +519,8 @@ fn vars(j: &Json) -> Vec<Var> {
                 name: v.get("name").as_str().unwrap_or("").to_string(),
                 bitoffset: v.get("bitoffset").as_i64().unwrap_or(0) as usize,
                 bitsize: v.get("bitsize").as_i64().unwrap_or(0) as usize,
-                signed: ["types/plc/sint", "types/plc/int", "types/plc/dint", "types/plc/lint"].contains(&t),
+                signed: is_signed(t),
+                typ: t.to_string(),
             }
         })
         .collect()
@@ -476,6 +570,10 @@ pub trait Device: Sized {
     }
     fn state(&self) -> Json {
         Json::Null
+    }
+    /// The device's machine side; its buffers must stay where they are after init.
+    fn terminals(&self) -> Option<&Terminals> {
+        None
     }
     /// TCP (module.json "tcp"): a connection opened / bytes received -> bytes to send / closed.
     fn net_open(&mut self, _conn: i32) -> Result<(), String> {
@@ -621,6 +719,15 @@ macro_rules! export_device {
         pub extern "C" fn state() -> i64 {
             let j = match device() {
                 Some(d) => ecsm::Device::state(d),
+                None => ecsm::Json::Null,
+            };
+            ecsm::packed(j.dump())
+        }
+
+        #[no_mangle]
+        pub extern "C" fn terminals() -> i64 {
+            let j = match device().and_then(|d| ecsm::Device::terminals(d)) {
+                Some(t) => t.describe(),
                 None => ecsm::Json::Null,
             };
             ecsm::packed(j.dump())

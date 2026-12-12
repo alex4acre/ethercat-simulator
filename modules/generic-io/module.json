@@ -1,0 +1,16 @@
+{
+  "name": "generic-io",
+  "version": "1.0.0",
+  "abi": 1,
+  "title": "Digital and analog I/O (any channels in the ENI)",
+  "matches": [{"vendorId": 36}],
+  "mailbox": [],
+  "cycle_steps": 100000,
+  "data": [],
+  "settings": [
+    {"key": "supply", "title": "Periphery supply present", "type": "bool", "default": true,
+     "note": "Off: the device reports no periphery voltage (Periphery_voltage_ok, UP voltage 0, undervoltage). Its channels go on working."},
+    {"key": "error", "title": "Error", "type": "bool", "default": false,
+     "note": "On: the device reports its Error bit."}
+  ]
+}

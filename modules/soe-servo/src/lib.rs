@@ -11,8 +11,10 @@
 //   status word S-0-0135: bits 15/14 = 10 Ab / 11 AF, bits 10-8 actual mode, bit 5 change bit, bit 3 follows
 //     command values; bits 12/11 (class 2/3) kept as they were at start
 //   physics off: actual position = command position while following, actual velocity = commanded velocity,
-//     torque 0; diagnostic number A0012 (Ab) / A0010 (halt) / A0102 (position control), coded 0xC00A....
+//     torque from the machine side; diagnostic number A0012 (Ab) / A0010 (halt) / A0102 (position control), coded 0xC00A....
 //   live parameters: what the last cycle used and produced answers instead of the .par value (Servo::live)
+//   terminals (the machine side): position, velocity, enabled, following to the machine, in the .par's units and
+//     decimals; the torque comes from it (0 until something writes it)
 //   S/IP (TCP 35021, sip.rs): the drive's own network access, as DRIVE Connect uses it over EoE
 
 #[path = "../../sdk/ecsm.rs"]
@@ -20,7 +22,7 @@
 mod ecsm;
 mod sip;
 
-use ecsm::{Config, Device, Json, Var};
+use ecsm::{Config, Device, Json, Terminals, Var};
 use std::collections::BTreeMap;
 
 const COMMAND_BIT: u32 = 1 << 19;
@@ -59,6 +61,7 @@ struct Servo {
     live: Live,
     plate: sip::Plate,
     sip: sip::Server,
+    machine: Machine,
     cycles: u64,
     errors: Vec<String>,
 }
@@ -75,6 +78,61 @@ struct Live {
     torque: Option<i64>,
     diag: Option<i64>,
     following: bool,
+}
+
+/// The machine side: terminals in engineering units.
+#[derive(Default)]
+struct Machine {
+    t: Terminals,
+    position: Option<(Var, f64)>, // terminal, raw units per unit
+    velocity: Option<(Var, f64)>,
+    enabled: Option<Var>,
+    following: Option<Var>,
+    torque: Option<(Var, f64)>,
+}
+
+impl Machine {
+    fn new(params: &BTreeMap<u32, Param>, pos: bool, vel: bool, torque: bool) -> Machine {
+        let scale = |idn: u32| -> Option<(f64, String)> {
+            let p = params.get(&idn)?;
+            let unit = p.unit.as_ref().map_or(String::new(), |u| String::from_utf8_lossy(&sip::utf8(u)).into_owned());
+            Some((10f64.powi(((p.attribute >> 24) & 15) as i32), unit))
+        };
+        let mut m = Machine::default();
+        let real = "types/plc/lreal";
+        if let (true, Some((f, unit))) = (pos, scale(51)) {
+            m.position = Some((m.t.add_from("Position", real, 64, &unit, "Actual position (S-0-0051)"), f));
+        }
+        if let (true, Some((f, unit))) = (vel, scale(535).or_else(|| scale(40))) {
+            m.velocity = Some((m.t.add_from("Velocity", real, 64, &unit, "Actual velocity (S-0-0535)"), f));
+        }
+        m.enabled = Some(m.t.add_from("Enabled", "types/plc/bit", 1, "", "The drive has torque (AF)"));
+        m.following = Some(m.t.add_from("Following", "types/plc/bit", 1, "", "The drive follows its command values"));
+        if let (true, Some((f, unit))) = (torque, scale(84)) {
+            m.torque = Some((m.t.add_to("Torque", real, 64, &unit, "Torque the machine loads the drive with (its S-0-0084)"), f));
+        }
+        m
+    }
+
+    fn show(&mut self, live: &Live, enabled: bool) {
+        for (target, raw) in [(&self.position, live.pos_act), (&self.velocity, live.vel_act)] {
+            if let (Some((v, f)), Some(raw)) = (target, raw) {
+                v.put(&mut self.t.from_buf, (raw as f64 / f).to_bits() as i64);
+            }
+        }
+        for (target, on) in [(&self.enabled, enabled), (&self.following, live.following)] {
+            if let Some(v) = target {
+                v.put(&mut self.t.from_buf, on as i64);
+            }
+        }
+    }
+
+    /// The torque in the drive's units, limited to what the process data variable holds.
+    fn torque(&self, bits: usize) -> i64 {
+        let x = self.torque.as_ref().map_or(0.0, |(v, f)| f64::from_bits(v.get(&self.t.to_buf) as u64) * f);
+        let max = ((1i64 << (bits.clamp(2, 32) - 1)) - 1) as f64;
+        if x.is_nan() { 0 } else { x.round().clamp(-max, max) as i64 }
+    }
 }
 
 // --- .par ("SERCOS-ASCII") ------------------------------------------------------------------------------------
@@ -438,6 +496,12 @@ impl Device for Servo {
         let s = &cfg.settings;
         let mut plate = sip::Plate::new(par, &cfg);
         plate.set_serial(s.get("serial").as_str().unwrap_or(""))?;
+        let machine = Machine::new(
+            &params,
+            cfg.input(".Position_Controller_Position_actual_value").is_some(),
+            cfg.input(".Velocity_controller_Velocity_actual_value").is_some(),
+            cfg.input(".Torque_Force_Torque_actual_value").is_some(),
+        );
         Ok(Servo {
             params,
             state: BTreeMap::new(),
@@ -459,6 +523,7 @@ impl Device for Servo {
             live: Live::default(),
             plate,
             sip: sip::Server::default(),
+            machine,
             cycles: 0,
             errors,
         })
@@ -466,6 +531,10 @@ impl Device for Servo {
 
     fn transition(&mut self, _from: i32, to: i32) -> Result<(), String> {
         self.al = to;
+        if to != 8 {
+            let off = Live { pos_act: self.live.pos_act, vel_act: self.live.vel_act.map(|_| 0), ..Live::default() };
+            self.machine.show(&off, false); // no torque outside Op
+        }
         Ok(())
     }
 
@@ -516,8 +585,9 @@ impl Device for Servo {
             a.put(inp, v);
         }
         if let Some(t) = &self.torque {
-            live.torque = Some(0);
-            t.put(inp, 0);
+            let load = self.machine.torque(t.bitsize);
+            live.torque = Some(load);
+            t.put(inp, load);
         }
         let number = diag(if following { 0x0102 } else if af { 0x0010 } else { 0x0012 });
         if let Some(d) = &self.diag {
@@ -527,6 +597,7 @@ impl Device for Servo {
         live.sw = Some(sw);
         live.diag = Some(number);
         live.following = following;
+        self.machine.show(&live, af);
         self.live = live;
         self.first_cycle = false;
     }
@@ -568,6 +639,10 @@ impl Device for Servo {
 
     fn net_close(&mut self, conn: i32) {
         self.sip.close(conn);
+    }
+
+    fn terminals(&self) -> Option<&Terminals> {
+        Some(&self.machine.t)
     }
 
     fn state(&self) -> Json {

@@ -221,7 +221,7 @@ fn sip_attribute(attr: u32) -> u32 {
 }
 
 /// A name or unit (SoE form: 4 length bytes, then the .par's characters) as UTF-8.
-fn utf8(element: &[u8]) -> Vec<u8> {
+pub fn utf8(element: &[u8]) -> Vec<u8> {
     let b = element.get(4..).unwrap_or(&[]);
     if core::str::from_utf8(b).is_ok() {
         return b.to_vec();

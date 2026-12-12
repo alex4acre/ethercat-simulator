@@ -12,7 +12,7 @@
 //   res    wasmtime_val_t[1]          result buffer
 //
 // Per device and cycle: copy its slice of the output image into the module's memory, set the step budget, call
-// cycle, copy the module's input bytes into the input image. A trap or error marks the device failed (status 1)
+// cycle, copy the module's input bytes into the input image; the same for its terminals (the machine side). A trap or error marks the device failed (status 1)
 // and it is skipped from then on; Python reads the status array and the error text.
 
 #include <stddef.h>
@@ -38,6 +38,8 @@ typedef struct {
     void *res;
     uint32_t out_ptr, out_len, in_ptr, in_len;  // the module's buffers (offsets in its memory)
     uint32_t out_off, in_off;                   // the device's slice in the bus images (bytes)
+    uint32_t from_ptr, from_len, from_off;      // terminals (the machine side): what the device gives the machine,
+    uint32_t to_ptr, to_len, to_off;            // what the machine gives the device; length 0 = none
     uint64_t fuel;
     int32_t status;                             // 0 running, 1 failed (trap), 2 failed (error)
 } device_t;
@@ -53,7 +55,8 @@ void cy_init(void *f_set_fuel, void *f_func_call, void *f_memory_data, void *f_e
 size_t cy_device_size(void) { return sizeof(device_t); }
 
 // returns the number of devices that failed in this cycle
-int cy_cycle(device_t *devs, int n, const uint8_t *out_image, uint8_t *in_image) {
+int cy_cycle(device_t *devs, int n, const uint8_t *out_image, uint8_t *in_image, uint8_t *from_image,
+             const uint8_t *to_image) {
     int failed = 0;
     for (int i = 0; i < n; i++) {
         device_t *d = &devs[i];
@@ -61,6 +64,8 @@ int cy_cycle(device_t *devs, int n, const uint8_t *out_image, uint8_t *in_image)
             continue;
         uint8_t *base = memory_data(d->ctx, d->mem);
         memcpy(base + d->out_ptr, out_image + d->out_off, d->out_len);
+        if (d->to_len)
+            memcpy(base + d->to_ptr, to_image + d->to_off, d->to_len);
         void *err = set_fuel(d->ctx, d->fuel);
         if (err) { error_delete(err); d->status = 2; failed++; continue; }
         void *trap = NULL;
@@ -69,6 +74,8 @@ int cy_cycle(device_t *devs, int n, const uint8_t *out_image, uint8_t *in_image)
         if (trap) { trap_delete(trap); d->status = 1; failed++; continue; }
         base = memory_data(d->ctx, d->mem);            // the call may have grown the memory
         memcpy(in_image + d->in_off, base + d->in_ptr, d->in_len);
+        if (d->from_len)
+            memcpy(from_image + d->from_off, base + d->from_ptr, d->from_len);
     }
     return failed;
 }

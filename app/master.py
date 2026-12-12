@@ -248,29 +248,40 @@ class Master:
         variable and folder below realtime_data/<area>/data; the data node itself only gets its browse list."""
         out = {}
         for area in ("input", "output"):
-            rt = RT + area
-            base = rt + "/data"
-            out[base] = {"browse": set()}
-            for row in self.memory_map(area)["variables"]:
-                parts = row["name"].split("/")
-                for i in range(len(parts) - 1):          # folders
-                    parent = "/".join([base] + parts[:i])
-                    folder = "/".join([base] + parts[:i + 1])
-                    out[parent].setdefault("browse", set()).add(parts[i])
-                    if folder not in out:
-                        out[folder] = {"path": folder, "browse": set(), "refs": {"rtNode": rt},
-                                       "ops": _ops(browse=True), "read_result": "INVALID_ADDRESS", "vtype": None,
-                                       "meta_json": _node_meta("Folder", _ops(browse=True), "", "", [], rt)}
-                out["/".join([base] + parts[:-1])]["browse"].add(parts[-1])
-                m = row["metadata"]
-                path = base + "/" + row["name"]
-                out[path] = {"path": path, "browse": [], "refs": {"rtNode": rt}, "ops": m["operations"],
-                             "read_result": "OK", "vtype": VTYPES.get(row["type"], "UINT8"), "json": 0,
-                             "meta_json": _node_meta("Variable", m["operations"], m["description"], m["unit"],
-                                                     m["references"], rt)}
-        for n in out.values():
-            n["browse"] = sorted(n["browse"])
+            out.update(area_nodes(RT + area, self.memory_map(area)["variables"]))
         return out
+
+
+def area_nodes(rt: str, rows: list, root=False) -> dict:
+    """The nodes below <rt>/data for the rows of a memory map. The data node itself only gets its browse list (the
+    recording has the rest), with root=True it is a complete folder node."""
+    base = rt + "/data"
+
+    def folder(path):
+        return {"path": path, "browse": set(), "refs": {"rtNode": rt}, "ops": _ops(browse=True),
+                "read_result": "INVALID_ADDRESS", "vtype": None,
+                "meta_json": _node_meta("Folder", _ops(browse=True), "", "", [], rt)}
+    out = {base: dict(folder(base), kind="node", meta=None) if root else {"browse": set()}}
+    for row in rows:
+        parts = row["name"].split("/")
+        for i in range(len(parts) - 1):          # folders
+            parent, path = "/".join([base] + parts[:i]), "/".join([base] + parts[:i + 1])
+            out[parent].setdefault("browse", set()).add(parts[i])
+            if path not in out:
+                out[path] = folder(path)
+        out["/".join([base] + parts[:-1])]["browse"].add(parts[-1])
+        m = row["metadata"]
+        path = base + "/" + row["name"]
+        vtype = VTYPES.get(row["type"], "UINT8")
+        if vtype == "UINT8" and row["bitsize"] > 8:
+            vtype = "ARRAY_UINT8"                # ARRAY [..] OF BYTE
+        out[path] = {"path": path, "browse": [], "refs": {"rtNode": rt}, "ops": m["operations"],
+                     "read_result": "OK", "vtype": vtype, "json": 0,
+                     "meta_json": _node_meta("Variable", m["operations"], m["description"], m["unit"],
+                                             m["references"], rt)}
+    for n in out.values():
+        n["browse"] = sorted(n["browse"])
+    return out
 
 
 VTYPES = {"types/plc/bit": "BOOL8", "types/plc/bool": "BOOL8", "types/plc/byte": "UINT8", "types/plc/usint": "UINT8",

@@ -202,6 +202,8 @@ class Core:
              "state": self.state(), "calls_per_node": sim.summary(), "written": written,
              "output_image": sim.variables("output") if "output" in sim.areas else [],
              "input_image": sim.variables("input") if "input" in sim.areas else [],
+             "from_devices": sim.variables("from_devices") if "from_devices" in sim.areas else [],
+             "to_devices": sim.variables("to_devices") if "to_devices" in sim.areas else [],
              "motion_snapshot": self.snapshot(), "accesses": accesses}
         path = self.log_path.replace("access-", "report-").replace(".jsonl", time.strftime("-%H%M%S.json"))
         with open(path, "w", encoding="utf-8") as f:
