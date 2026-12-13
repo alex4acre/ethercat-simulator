@@ -167,11 +167,17 @@ class Master:
         assert self.w.reg(5, d.phys_addr, sms[0][0], box)[1] == 1
         return self.answer(d)
 
+    def waiting(self, d):
+        """Is there an answer? Seen as the real master does: one bit per device in a cyclic LRD, through the FMMU the ENI sets."""
+        bit = int(d.xml.findtext("Mailbox/Recv/StatusBitAddr"))
+        base = next(num(c.findtext("Addr")) for c in self.root.findall("Config/Cyclic/Frame/Cmd") if c.findtext("Cmd") == "10" and c.findtext("DataLength") == "1")
+        return self.w.send((10, struct.pack("<I", base + bit // 8), b"\0"))[0][1][0] >> bit % 8 & 1
+
     def answer(self, d):
         sms = line.sync_managers(d)
         for _ in range(5):
             self.w.line.step()
-            if self.w.reg(4, d.phys_addr, 0x80D, b"\0")[0][0] & 8:
+            if self.waiting(d):
                 r, wkc = self.w.reg(4, d.phys_addr, sms[1][0], bytes(sms[1][1]))
                 assert wkc == 1
                 return r[5] & 0x0F, r[6:6 + struct.unpack_from("<H", r)[0]]

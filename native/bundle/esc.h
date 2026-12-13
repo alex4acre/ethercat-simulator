@@ -30,7 +30,10 @@ typedef std::vector<uint8_t> Bytes;
 const int SMS = 8, FMMUS = 8;
 const uint32_t RAM = 0x0F00, SPACE = 0x10000;   // process data from RAM on: simple I/O devices have it in the digital output registers
 const uint8_t SM_WRITE = 0x04, SM_DIR = 0x0C, SM_MODE = 0x03, SM_MAILBOX = 0x02, SM_WATCHDOG = 0x40;   // sync manager control byte
-const uint8_t FULL = 0x08;                                              // sync manager status: mailbox full
+const uint8_t WRITTEN = 0x01, READ = 0x02, FULL = 0x08;                 // sync manager status. FULL: the mailbox holds something.
+// WRITTEN goes with it until it is read, then READ. The ctrlX master watches WRITTEN (bit 0) for an answer, SOEM watches FULL.
+inline void filled(uint8_t &status) { status = (status & ~READ) | WRITTEN | FULL; }
+inline void emptied(uint8_t &status) { status = (status & ~(WRITTEN | FULL)) | READ; }
 
 inline uint16_t u16(const uint8_t *p) { return p[0] | p[1] << 8; }
 inline uint32_t u32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24; }
@@ -135,7 +138,7 @@ struct Chip {
             uint8_t *s = sm(i);
             uint32_t end = u16(s) + u16(s + 2);
             if (!(s[6] & 1) || a >= end || a + n < end) continue;       // only the last byte counts
-            if ((s[4] & SM_MODE) == SM_MAILBOX && !process_data(u16(s), u16(s + 2))) { if (write) s[5] |= FULL; else s[5] &= ~FULL; }
+            if ((s[4] & SM_MODE) == SM_MAILBOX && !process_data(u16(s), u16(s + 2))) { if (write) filled(s[5]); else emptied(s[5]); }
             else if (write) fed = now;
         }
     }
@@ -163,11 +166,11 @@ struct Chip {
     }
     void changed(int i, uint8_t before) {
         uint8_t *s = sm(i);
-        if (!(s[6] & 1)) { s[5] &= ~FULL; s[7] = 0; return; }
-        if (!(before & 1)) { s[5] &= ~FULL; s[7] = s[6] & 2; return; }
+        if (!(s[6] & 1)) { s[5] = 0; s[7] = 0; return; }
+        if (!(before & 1)) { s[5] = 0; s[7] = s[6] & 2; return; }
         if ((s[6] & 2) != (s[7] & 2)) {                                 // repeat request: the last answer once more
             if ((s[4] & SM_MODE) == SM_MAILBOX && !(s[4] & SM_WRITE) && !last_mail.empty() && last_mail.size() <= u16(s + 2)) {
-                memcpy(&mem[u16(s)], last_mail.data(), last_mail.size()); s[5] |= FULL;
+                memcpy(&mem[u16(s)], last_mail.data(), last_mail.size()); filled(s[5]);
             }
             s[7] = (s[7] & ~2) | (s[6] & 2);
         }
@@ -300,7 +303,7 @@ class Line {
             uint8_t *s = c.sm(0);
             if ((s[6] & 1) && (s[4] & SM_MODE) == SM_MAILBOX && (s[4] & SM_WRITE) && (s[5] & FULL)) {
                 out.push_back({Event::MAIL, i, 0, Bytes(c.mem.begin() + u16(s), c.mem.begin() + std::min<uint32_t>(SPACE, u16(s) + u16(s + 2)))});
-                s[5] &= ~FULL;
+                emptied(s[5]);
             }
         }
     }
@@ -317,7 +320,7 @@ class Line {
         Chip &c = *chips[i];
         uint8_t *s = c.sm(1);
         if (!(s[6] & 1) || (s[4] & SM_MODE) != SM_MAILBOX || (s[4] & SM_WRITE) || (s[5] & FULL) || b.size() > u16(s + 2) || u16(s) + b.size() > SPACE) return false;
-        memcpy(&c.mem[u16(s)], b.data(), b.size()); s[5] |= FULL; c.last_mail = b;
+        memcpy(&c.mem[u16(s)], b.data(), b.size()); filled(s[5]); c.last_mail = b;
         return true;
     }
 };

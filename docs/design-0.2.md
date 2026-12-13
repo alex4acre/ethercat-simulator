@@ -549,6 +549,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.8.0 | CoE servo drives: cia402 1.0.0 (§5.3) |
 | 0.9.0 | Modes Simulated, Hybrid (I/O devices), Off (§13) |
 | 0.10.0 | Hybrid: SoE servo drives and devices with distributed clocks (§13) |
+| 0.10.1 | Hybrid: mailbox status bit 0 ("written"), which the ctrlX master polls for answers; 0.10.0 stayed in PreOp on the X3 |
 
 ## 12. Open points
 
@@ -671,3 +672,6 @@ socket (an app may not open one; the bundle, in the automation core, may).
   over the loopback addresses and the connection files, as in Simulated.
 - **One-buffer actual values:** ctrlX DRIVE's ENI sets sync manager 3 to 0x22 (one buffer, like a mailbox). A real drive fills it
   in step with the master. The simulated one isn't in step, so the chip always lets it be read; else the working counter is short.
+- **How the ctrlX master finds mailbox answers:** one bit per device in a cyclic LRD, through an FMMU on sync manager status
+  0x080D **bit 0** (buffer written), not bit 3 (mailbox full). Found on the X3 2026-12-13: with bit 3 only, the drive stayed in
+  PreOp with AL code 0 and SoE reads gave "Timeout", then "Response IDN mismatch". The tests now poll the same way.
