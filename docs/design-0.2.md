@@ -704,5 +704,10 @@ socket (an app may not open one; the bundle, in the automation core, may).
   mappings (0x1600, 0x1610, 0x1700, 0x1A00, 0x1A10, 0x1B00) that belong to plugged modules: they are in the ENI, not in the ESI's
   dictionary, and a refusal keeps the master from leaving PreOp. `SmallDictionary` in `app/line.py` takes them now (`own`).
   Bench (Automation Core + SOEM as master, seven simulated devices, 1 ms task): all 11 start-up writes accepted, OP, both axes enabled,
-  asked +10000/-5000 and moved exactly that, 0 of 4621 cycles short, PreOp -> OP again OK. Not yet with the ctrlX master and MOTION.
+  asked +10000/-5000 and moved exactly that, 0 of 4621 cycles short, PreOp -> OP again OK.
   The module's own warning "startup write 0x1600:0: ... does not exist" (`modules/sdk/coe.rs`) still comes; it has no effect.
+- **The same on the X3 with 0.10.3 (2026-12-13):** real XCS2 + seven simulated devices, the Elmo last (1008), its dictionary from the ESI
+  uploaded on the page. All eight in OP; two MOTION axes (profile CANopen_over_Ethercat, COE_CALC_CONTROL, 1/10, 1048576) enabled and
+  moved at the same time, +50/-25, -20/+30, -30/-5 mm at 1200 and 3000 mm/min, exact to the 5 decimals read, 0 invalid telegrams, task
+  errors 0. The real axis stayed off. **The first start after the install stopped the task again** (error count 101, "between two cycles
+  (cycle 657)"); reset recipe, then normal. So first starts after an install: stopped on 0.10.1 and 0.10.3, not on 0.10.2.
