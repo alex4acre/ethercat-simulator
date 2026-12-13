@@ -40,7 +40,8 @@ def main():
         else:
             rt.log(f"The bus runs on an own timer until the realtime bundle is there: {rtbundle.error}")
     recording = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "master.jsonl")
-    core = Core(data_dir, dl.bus, recording, rt.common_dir("logs"), log=rt.log)
+    core = Core(data_dir, dl.bus, recording, rt.common_dir("logs"), log=rt.log,
+                first_mode="off" if dl.provider is not None else "simulated")
     rt.at_stop(core.stop)
     if dl.provider is not None:
         from app.framework.provider import NodeRegistry

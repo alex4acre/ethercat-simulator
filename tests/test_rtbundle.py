@@ -34,7 +34,7 @@ def nodes(bus):
     n = Nodes.__new__(Nodes)                     # without the Data Layer library
     n.lines = []
     n.log, n.bus, n.cycle_ms, n.lost = n.lines.append, bus, 4.0, False
-    n._task_us, n._cycles, n._next_try = None, 0, 0.0
+    n._armed_us, n._offered, n._cycles, n._next_try = 0, 0.0, 0, 0.0
     n.status = {"trigger_error": "", "watchdog": ""}
     return n
 
@@ -47,6 +47,7 @@ class RtBundleTest(unittest.TestCase):
         r = WATCHDOG + "/cyclic/error-reaction/"
         self.bus = FakeBus({PROPERTIES: {"name": "ecatsim", "cycletime": 20000}, WATCHDOG: {"type": "NONE"}, r + "error-class": {"type": "F6"},
                             r + "configuration": {"type": "CONTINUE"}, r + "max-consecutive-errors": 1})
+        self.bus.create = self.bus.nodes.__setitem__           # as the scheduler: the node is there then
         self.n = nodes(self.bus)
 
     def check(self, **st):
@@ -54,22 +55,41 @@ class RtBundleTest(unittest.TestCase):
         self.n._check(self.rt.stats())
 
     def test_task(self):
-        self.check()                                           # offered, after the watchdog of a task left from before
-        self.assertEqual(self.rt.calls, [(13, 4000), (10, 4000)])
-        self.assertEqual(self.bus.nodes[WATCHDOG + "/cyclic/error-reaction/max-consecutive-errors"], rtbundle.WATCHDOG_LIMIT)
+        self.bus.nodes["scheduler/admin/state"] = {"state": "SERVICE"}
+        self.check()                                           # offered; it does nothing yet
+        self.assertEqual(self.rt.calls, [(10, 4000)])
         self.assertEqual(self.n.status["trigger"], "stopped")
-        self.check(cycles=250)
+        self.check(cycles=250)                                 # the watchdog is set and read back, then it is armed
+        self.assertEqual(self.bus.nodes[WATCHDOG + "/cyclic/error-reaction/max-consecutive-errors"], Nodes.WATCHDOG_LIMIT)
         self.assertEqual(self.bus.nodes[PROPERTIES], {"name": "ecatsim", "cycletime": 4000})
+        self.assertEqual(self.rt.calls[1:], [(13, 4000)])
         self.assertEqual((self.n.status["trigger"], self.n.status["watchdog"], self.n.status["avg_us"]), ("scheduler", "on", 12.3))
-        self.n.cycle_ms = 2.0                                  # a setting of the task, not offered again
+        self.n.cycle_ms = 2.0                                  # a setting of the task, not offered again; only in SERVICE
+        self.bus.nodes["scheduler/admin/state"] = {"state": "OPERATING"}
+        self.check(cycles=400)
+        self.assertEqual((self.bus.nodes[PROPERTIES]["cycletime"], self.rt.calls[-1]), (4000, (13, 4000)))
+        self.assertIn("SERVICE", self.n.status["trigger_error"])
+        self.bus.nodes["scheduler/admin/state"] = {"state": "SERVICE"}
         self.check(cycles=500)
+        self.assertEqual(self.n.status["trigger_error"], "")
         self.assertEqual(self.bus.nodes[PROPERTIES]["cycletime"], 2000)
         self.assertEqual([c for c in self.rt.calls if c[0] == 10], [(10, 4000)])
         self.assertEqual(self.rt.calls[-1], (13, 2000))
         self.check()                                           # the scheduler is in Service
         self.assertEqual(self.n.status["trigger"], "stopped")
 
+    def test_no_watchdog_no_start(self):
+        """The rule: nothing runs in the scheduler without a watchdog that was read back."""
+        self.check()
+        real = self.bus.write
+        self.bus.write = lambda path, v: None if path.endswith("max-consecutive-errors") else real(path, v)     # accepted, not stored
+        self.check()
+        self.assertEqual([c[0] for c in self.rt.calls], [10])
+        self.assertIn("watchdog", self.n.status["trigger_error"])
+        self.assertIn("not set", self.n.status["watchdog"])
+
     def test_tripped(self):
+        self.bus.nodes["scheduler/admin/state"] = {"state": "SERVICE"}
         self.check()
         self.check(cycles=5)
         self.check(cycles=9, tripped=True)

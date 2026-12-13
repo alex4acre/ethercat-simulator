@@ -97,6 +97,8 @@ class Sim:
         """hybrid: the names of the simulated devices; the real master has the bus then, and this class only holds the process
         images, the modules and the machine side."""
         self.hybrid = hybrid
+        if hybrid is not None:
+            self.al = {}
         self.rec = recording
         self.master = Master(bus) if bus is not None else None
         self.nodes = dict(recording.nodes)         # path -> node (recorded, or generated from the bus)
@@ -132,6 +134,7 @@ class Sim:
             self._set_valid()
         if hybrid is not None:
             self.al = {d.position: 1 for d in bus.devices if d.name in hybrid}
+            self._set_valid()
         self.drives = {} if hybrid is not None else self._drives()      # bus position -> SoeDrive (0.1.2 behaviour, devices without a module)
 
     def _recorded_config(self, rpos) -> dict:
@@ -399,7 +402,17 @@ class Sim:
     def _set_valid(self):
         v = self.areas.get("from_devices", {}).get("vars", {}).get(machine.VALID)
         if v:
-            shm.put(self.images["from_devices"], v, ESM[self.state["currentState"]] >= 4)
+            on = min(self.al.values(), default=1) >= 4 if self.hybrid is not None else ESM[self.state["currentState"]] >= 4
+            shm.put(self.images["from_devices"], v, on)
+
+    def device_state_by_line(self, pos: int, al: int) -> bool:
+        """Hybrid mode: the real master took a simulated device to a state. False: its module failed."""
+        with self.lock:
+            self.al[pos] = al
+            if self.devices:
+                self.devices.transition(pos, al)
+            self._set_valid()
+            return not self.devices or self.devices.runs[pos].status != "failed"
 
     def _set_master_vars(self):
         self._set_valid()

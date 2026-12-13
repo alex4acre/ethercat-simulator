@@ -9,6 +9,7 @@ loaded yet) app/wasmhost.py and app/dlnodes.py do the same on an own timer.
   Instance   app/wasmhost.py's Instance with the module in the bundle
   Loop       the device table; sync() exchanges the process images with the simulator's
   Nodes      app/dlnodes.py without the realtime areas: the bundle owns them
+  Hybrid     the same for hybrid mode: the devices on a network port instead of the master's nodes
 """
 
 import ctypes
@@ -19,7 +20,7 @@ import threading
 import time
 from importlib.metadata import version
 
-from app import dlnodes, fbs, wasmhost
+from app import dlnodes, fbs, line, machine, wasmhost
 from app.wasmhost import CALL_FUEL, EXPORTS, NET_EXPORTS, ModuleError
 
 NODE = "ecat-sim-rt/call"
@@ -27,7 +28,6 @@ AREAS = ("input", "output", "from_devices", "to_devices")
 TASK = "ecatsim"                             # its task (rt.cpp)
 PROPERTIES = f"scheduler/tasks/{TASK}/properties"
 WATCHDOG = f"scheduler/tasks/{TASK}/watchdog"
-WATCHDOG_LIMIT = 1000                        # missed time slots in a row before the scheduler stops the task
 rt = None                                    # the connected Rt (connect()); None: no bundle
 error = "not on a ctrlX"                     # why not
 _candidate = None
@@ -239,23 +239,28 @@ class Nodes(dlnodes.DlNodes):
     """Everything is prepared first (areas, modules, device table); the callable is offered to the scheduler last and
     stays there while the app runs: registering during a state switch of the scheduler makes the switch fail."""
     SYNC = 0.05
+    WATCHDOG_LIMIT = 1000                    # missed time slots in a row before the scheduler stops the task
 
     def __init__(self, *args, bus=None, **kw):
         super().__init__(*args, **kw)
         self.bus = bus                           # the app's Data Layer client
         self.lost = False                        # the automation core was restarted: core builds the bus again
-        self._task_us = None                     # what the task was set to
+        self._armed_us = 0                       # the task's cycle time it was armed with; 0: not armed
+        self._offered = 0.0
         self._cycles = -1
         self._next_try = 0.0
         self.status.update(trigger="stopped", trigger_error="", watchdog="", avg_us=0, max_us=0)
 
     def _create_areas(self):
         for k, a in self.sim.areas.items():
-            m = a.get("map_fbs") or fbs.memory_map(a["map_json"])
-            rt.call(7, bytes([AREAS.index(k)]) + blob(a["base"].encode()) + struct.pack("<II", a["size"], a["revision"]) +
-                    blob(bytes(m)) + blob(self.sim.image(k)))
-            self.status["areas"][k] = f"{a['size']} bytes, {len(a['vars'])} variables"
+            self._create_area(k, a)
             self.areas[k] = a
+
+    def _create_area(self, k, a):
+        m = a.get("map_fbs") or fbs.memory_map(a["map_json"])
+        rt.call(7, bytes([AREAS.index(k)]) + blob(a["base"].encode()) + struct.pack("<II", a["size"], a["revision"]) +
+                blob(bytes(m)) + blob(self.sim.image(k)))
+        self.status["areas"][k] = f"{a['size']} bytes, {len(a['vars'])} variables"
 
     def _run(self):                              # the areas exist now
         if self.sim.devices and self.sim.devices.loop:
@@ -278,58 +283,84 @@ class Nodes(dlnodes.DlNodes):
 
     # --- the task -------------------------------------------------------------------------------------------------
 
+    def task_us(self) -> int:
+        return round(self.cycle_ms * 1000)
+
     def arm(self):
         """The devices run again after cycles that were too long ("tripped"); from core, when the cycle time is set."""
-        rt.call(13, struct.pack("<I", round(self.cycle_ms * 1000)))
+        if self._armed_us:
+            rt.call(13, struct.pack("<I", self._armed_us))
 
     def _schedule(self, st: dict):
-        """Offer the callable once, then keep the task's cycle time; called every second."""
-        us, state = round(self.cycle_ms * 1000), st["sched"]
+        """Offer the callable once. It does nothing until the task's watchdog is set and read back here; then it is armed.
+        Called every second."""
+        us, state = self.task_us(), st["sched"]
         if state == "busy" or time.monotonic() < self._next_try:
             return
         if state != "ok":
+            self._armed_us, self._offered = 0, time.monotonic()
             self._next_try = time.monotonic() + (0 if state == "off" else 10)
             if state != "off":
                 self._problem(f"the scheduler refused the callable ({state})")
-            self._set_watchdog()                 # a task left from before: not with its old settings
-            self.arm()
             rt.call(10, struct.pack("<I", us))
             return
-        if self._task_us != us:
-            try:
-                p = self.bus.read(PROPERTIES)
-                if p["cycletime"] != us:
+        if self._armed_us == us:
+            return
+        self._next_try = time.monotonic() + 5
+        try:
+            p = self.bus.read(PROPERTIES)
+        except Exception as e:                   # the scheduler makes the task a moment after it got the callable
+            self._next_try = 0.0
+            if time.monotonic() - self._offered > 8:
+                self._problem(f"the task {TASK} is not there: {e}")
+            return
+        problem = ""
+        try:
+            self._next_try = 0.0
+            if p["cycletime"] != us:
+                # only in SERVICE: changed while it runs, the task misses its time slot, the scheduler's watchdog stops it, and it
+                # stays stopped (X3, 2026-12-13)
+                if self.bus.read("scheduler/admin/state")["state"] == "SERVICE":
                     self.bus.write(PROPERTIES, {**p, "cycletime": us})
-                self.arm()
-                self._task_us = us
-                self.log(f"Scheduler task {TASK}: {us} µs")
-            except Exception as e:
-                self._next_try = time.monotonic() + 5
-                self._problem(f"cycle time of the task {TASK}: {e}")
+                    p = self.bus.read(PROPERTIES)
+                if p["cycletime"] != us:
+                    problem = f"the task {TASK} runs every {p['cycletime']} µs instead of {us}: it can only be changed while ctrlX is in SERVICE"
+        except Exception as e:
+            self._next_try = time.monotonic() + 5
+            problem = f"cycle time of the task {TASK}: {e}"
+        if self._armed_us != p["cycletime"]:
+            if not self._set_watchdog():
+                self._next_try = time.monotonic() + 2
+                self._problem("not started: the watchdog of the task " + TASK + " can't be set")
                 return
-        if self.status["watchdog"] != "on":
-            self._set_watchdog()
-        self.status["trigger_error"] = ""
+            self._armed_us = p["cycletime"]
+            self.arm()
+            self.log(f"Scheduler task {TASK}: {self._armed_us} µs, watchdog on")
+        self._problem(problem)
 
     def _problem(self, text):
-        if text != self.status["trigger_error"]:
+        if text and text != self.status["trigger_error"]:
             self.log("Realtime task: " + text)
         self.status["trigger_error"] = text
 
-    def _set_watchdog(self):
+    def _set_watchdog(self) -> bool:
         """It counts the missed time slots. The scheduler stops a task after max-consecutive-errors, and that is a
         system error (F6, all axes stop) whatever the class says, so that limit is only for a task that hangs;
-        cycles that take too long stop the devices in the bundle itself ("tripped")."""
+        cycles that take too long stop the devices in the bundle itself ("tripped"). True: it is as set here."""
+        reaction = WATCHDOG + "/cyclic/error-reaction/"
+        want = {"max-consecutive-errors": self.WATCHDOG_LIMIT, "error-class": {"type": "F0"}, "configuration": {"type": "DISABLE"}}
         try:
             if self.bus.read(WATCHDOG)["type"] != "CYCLE":
                 self.bus.create(WATCHDOG, {"type": "CYCLE"})
-            reaction = WATCHDOG + "/cyclic/error-reaction/"
-            self.bus.write(reaction + "max-consecutive-errors", WATCHDOG_LIMIT)
-            self.bus.write(reaction + "error-class", {"type": "F0"})
-            self.bus.write(reaction + "configuration", {"type": "DISABLE"})
-            self.status["watchdog"] = "on"
+            for k, v in want.items():
+                self.bus.write(reaction + k, v)
+            kind, found = self.bus.read(WATCHDOG)["type"], {k: self.bus.read(reaction + k) for k in want}
+            ok = kind == "CYCLE" and found == want
+            self.status["watchdog"] = "on" if ok else f"not set: {kind}, {found}"
+            return ok
         except Exception as e:
             self.status["watchdog"] = f"not set: {e}"
+            return False
 
     # --- the page's and the nodes' view -----------------------------------------------------------------------------
 
@@ -400,3 +431,92 @@ class Nodes(dlnodes.DlNodes):
                 r = next(r for r in sim.devices.runs if r.inst is inst)
                 r.status, r.error = "failed", inst.failed
                 self.log(f"{r.device.name}: stopped: {inst.failed}")
+
+
+class Hybrid(Nodes):
+    """The real master has the bus. The bundle answers its frames on a network port for the simulated devices (app/line.py); here
+    only the machine side is on the Data Layer."""
+    WATCHDOG_LIMIT = 100
+
+    def __init__(self, *args, port="", **kw):
+        super().__init__(*args, **kw)
+        self.port, self.line = port, None
+        self.status.update(hybrid={"port": port, "open": False, "error": "", "frames": 0})
+
+    def task_us(self):
+        return line.TICK_US
+
+    def _create_areas(self):
+        for k in ("input", "output"):            # only images: the master's areas are its own
+            image = self.sim.image(k)
+            rt.call(7, bytes([AREAS.index(k)]) + blob(b"") + struct.pack("<II", len(image), 0) + blob(b"") + blob(image))
+        machine_side = {k: a for k, a in self.sim.areas.items() if k not in ("input", "output")}
+        for k, a in machine_side.items():
+            self._create_area(k, a)
+        self.areas = {k: self.sim.areas[k] for k in AREAS if k in self.sim.areas}
+
+    def start(self):
+        for path in self.sim.served_paths():
+            if path.startswith(machine.BASE.split("/instances/")[0]):
+                self._register(path)
+        self._create_areas()
+        self.log(f"Hybrid mode: {len(self.sim.hybrid)} simulated devices, {self.status['nodes']} nodes of the machine side")
+        self._run()
+
+    def _run(self):
+        plan = line.Plan(self.sim.master.bus, self.sim.hybrid)
+        loop = self.sim.devices.loop if self.sim.devices else None
+        if loop:
+            loop.install()
+        names = [d.name for d in plan.devices]
+        chips = [names.index(next(r for r in self.sim.devices.runs if r.inst is inst).device.name) for inst, *_ in loop.devices] if loop else []
+        every = max(1, round(self.sim.master.bus.cycle_us / line.TICK_US))
+        self._setup = blob(self.port.encode()) + struct.pack("<I", every) + plan.setup() + struct.pack(f"<I{len(chips)}I", len(chips), *chips)
+        self.line = line.Line(self.sim, plan, lambda: rt.call(15), lambda b: rt.call(16, b), self.log)
+        self._open()
+        self.line.start()
+        self._thread = threading.Thread(target=self._sync, name="sync", daemon=True)
+        self._thread.start()
+
+    def _open(self):
+        self._retry = time.monotonic() + 5
+        try:
+            rt.call(14, self._setup)
+            self.status["hybrid"] = {**self.status["hybrid"], "open": True, "error": ""}
+            self.log(f"Hybrid mode: answering on {self.port}")
+        except ModuleError as e:
+            if self.status["hybrid"]["error"] != str(e):
+                self.log(f"Hybrid mode: {e}")
+            self.status["hybrid"] = {**self.status["hybrid"], "open": False, "error": str(e)}
+
+    def stop(self):
+        if self.line:
+            self.line.stop()
+        super().stop()
+
+    def _check(self, st):
+        super()._check(st)
+        if self.status["hybrid"]["open"]:
+            s = json.loads(rt.call(17, b"\0")[4:])
+            self.status["hybrid"] = {**s, "port": self.port, "error": s["error"] or self.line.error, "al": dict(zip([d.name for d in self.line.plan.devices], self.line.state))}
+        elif time.monotonic() > self._retry:
+            self._open()
+
+
+def port_off():
+    """Hybrid mode is left: the bundle closes the port."""
+    if rt:
+        rt.call(14, blob(b"") + struct.pack("<I", 1))
+
+
+def idle():
+    """Mode off: nothing of the simulator runs in the bundle, and the scheduler doesn't call it. The scheduler keeps the empty
+    task until the automation core starts again: deleting it is refused in SERVICE (DL_INVALID_OPERATION_MODE, bench 2026-12-13)."""
+    if not rt:
+        return
+    port_off()
+    rt.call(1)
+    end = time.monotonic() + 5
+    while rt.stats()["sched"] == "busy" and time.monotonic() < end:
+        time.sleep(0.05)
+    rt.call(10, struct.pack("<I", 0))

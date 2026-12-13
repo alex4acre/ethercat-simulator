@@ -3,22 +3,34 @@
 """The app's state: settings (config.json in the app data of the active configuration), the simulated master
 (app/sim.py) and, on a ctrlX, its Data Layer side (app/dlnodes.py).
 
+Modes (set_mode):
+  simulated  stands in for the EtherCAT master app: its nodes and realtime areas, every device simulated
+  hybrid     the real master runs; the devices chosen as simulated answer on a network port, behind the real ones (app/line.py)
+  off        nothing on the Data Layer but the app's own nodes, no scheduler task, no port
+
 The access log goes to <common>/logs/access-<start time>.jsonl (not into the configuration: it grows).
 """
 
+import glob
 import json
 import os
+import re
+import socket
 import subprocess
 import threading
 import time
 
-from app import coe, rtbundle
-from app.framework.appdata import JsonFile
+from app import coe, line, rtbundle
+from app.framework.appdata import JsonFile, file_id
 from app.recording import Recording
 from app.sim import Sim
 
 # cycle_ms None: automatic, the cycle time of the scheduler task MOTION runs in (else the ENI's)
-DEFAULTS = {"cycle_ms": None, "bus_source": "configuration"}
+# mode "": a configuration from before 0.9.0, which always simulated
+DEFAULTS = {"cycle_ms": None, "bus_source": "configuration", "mode": "", "port": "XF10"}
+MODES = ("simulated", "hybrid", "off")
+MASTER_PORTS = ("XF50",)                     # the EtherCAT master's own
+MASTER_STATE = "fieldbuses/ethercat/master/instances/ethercatmaster/admin/fieldbus_status/master_state"
 TASK = "ctrlXAutomation"
 TASK_NODE = f"scheduler/tasks/{TASK}/properties"          # {"cycletime": µs, ...}
 CYCLE_MIN, CYCLE_MAX = 1.0, 100.0
@@ -47,12 +59,19 @@ def validate(cfg: dict) -> dict:
         out["cycle_ms"] = float(c)
     if out["bus_source"] not in BUS_SOURCES:
         raise ConfigError('"bus_source" must be "configuration" or "builtin"')
+    if out["mode"] not in ("",) + MODES:
+        raise ConfigError('"mode" must be "simulated", "hybrid" or "off"')
+    if not isinstance(out["port"], str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,15}", out["port"]):
+        raise ConfigError('"port" must be the name of a network port, e.g. XF10')
+    if out["port"] in MASTER_PORTS:
+        raise ConfigError(f'{out["port"]} is the EtherCAT master\'s port')
     return out
 
 
 class Core:
 
-    def __init__(self, data_dir: str, bus, recording_path: str, log_dir: str, log=print):
+    def __init__(self, data_dir: str, bus, recording_path: str, log_dir: str, log=print, first_mode: str = "simulated"):
+        """first_mode: the mode of a new installation."""
         self.bus = bus
         self.log = log
         self.lock = threading.RLock()
@@ -61,6 +80,10 @@ class Core:
         self.started = time.time()
         self.recording_path = recording_path
         os.makedirs(log_dir, exist_ok=True)
+        if not self.config["mode"]:
+            self.settings.update({"mode": "simulated" if glob.glob(os.path.join(log_dir, "access-*.jsonl")) else first_mode})
+        self.mode_error = ""               # why the mode doesn't work
+        self._configured = (None, None)    # (file id, Bus) of the master's ENI
         self.log_path = os.path.join(log_dir, time.strftime("access-%Y%m%d-%H%M%S.jsonl"))
         self.data_dir = data_dir
         self.builtin_dir = os.path.dirname(recording_path)
@@ -77,8 +100,17 @@ class Core:
 
     def _make_sim(self):
         self.eni_source, bus_model = self.load_bus()
+        self.mode_error, hybrid = "", None
+        self._bus_file = file_id(self._bus_path())
+        if self.mode == "hybrid":
+            hybrid = self.simulated_names()
+            self.mode_error = line.check(bus_model, hybrid) if bus_model else "the EtherCAT master has no configuration (ENI)"
+            if not self.mode_error and self._served_on and not rtbundle.rt:
+                self.mode_error = f"needs the realtime bundle: {rtbundle.error}"
+        if self.mode == "off" or self.mode_error:          # the bus is only shown
+            return Sim(self.recording, self.log_path, bus=bus_model)
         sim = Sim(self.recording, self.log_path, bus=bus_model, data_dir=self.data_dir, builtin_dir=self.builtin_dir,
-                  app_log=self.log, cache_dir=self.cache_dir)
+                  app_log=self.log, cache_dir=self.cache_dir, hybrid=hybrid)
         sim.on_download = self._downloaded
         sim.on_restart = lambda: threading.Thread(target=self._restart_later, name="bus-restart", daemon=True).start()
         if sim.devices:
@@ -127,7 +159,9 @@ class Core:
         Returns (source text, Bus)."""
         from app.eni import Bus
         candidates = [(self.builtin_dir, "default-eni", "built-in bus (X3 .22, XCS2)")]
-        if self.config.get("bus_source", "configuration") == "configuration":
+        if self.mode == "hybrid":
+            candidates = [(self.master_cfg_dir, "ethercat", "active configuration (EtherCAT master's ethercat.xml)")]
+        elif self.config.get("bus_source", "configuration") == "configuration":
             candidates[:0] = [(self.master_cfg_dir, "ethercat", "active configuration (EtherCAT master's ethercat.xml)"),
                               (os.path.join(self.data_dir, "bus"), "eni", "uploaded ENI (0.2.0)")]
         for folder, name, source in candidates:
@@ -151,10 +185,23 @@ class Core:
         return self.settings.data
 
     def serve(self, system, provider):
-        """Publish the simulated master on the Data Layer."""
+        """Publish the simulated master on the Data Layer, or answer the real one (hybrid)."""
         from app.dlnodes import DlNodes
-        self._served_on = (system, provider)
+        first, self._served_on = self._served_on is None, (system, provider)
+        if first and self.mode == "hybrid" and not rtbundle.rt:
+            self.mode_error = f"needs the realtime bundle: {rtbundle.error}"
         args = {"log": self.log, "cycle_ms": self.update_cycle()["ms"]}
+        if self.mode == "off" or self.mode_error:
+            if self.mode_error:
+                self.log(f"Hybrid mode doesn't work: {self.mode_error}")
+            rtbundle.idle()
+            return
+        if self.mode == "hybrid":
+            self.dl = rtbundle.Hybrid(self.sim, system, provider, bus=self.bus, port=self.config["port"], **args)
+            self.dl.start()
+            return
+        if rtbundle.rt:
+            rtbundle.port_off()
         self.dl = rtbundle.Nodes(self.sim, system, provider, bus=self.bus, **args) if rtbundle.rt else \
             DlNodes(self.sim, system, provider, **args)
         self.dl.start()
@@ -167,6 +214,9 @@ class Core:
         if not rtbundle.rt:
             if rtbundle.connect(self._served_on[0]):
                 self.restart("the realtime bundle is there now")
+            return
+        if self.mode == "hybrid" and file_id(self._bus_path()) != self._bus_file:
+            self.restart("the EtherCAT master has a new configuration")
         elif getattr(self.dl, "lost", False):
             self.restart("the automation core was restarted")
 
@@ -185,6 +235,10 @@ class Core:
             task_ms = us / 1000.0 if us > 0 else None
         except Exception:                          # not readable (yet): the ENI's
             task_ms = None
+        if self.mode == "hybrid":                  # the devices at the bus cycle; the task answers frames every millisecond
+            bus = self.sim.master.bus if self.sim.master else None
+            self.cycle = {"ms": (bus.cycle_us if bus and bus.cycle_us else 4000) / 1000.0, "source": "eni", "task_ms": task_ms, "warning": ""}
+            return self.cycle
         setting, warning = self.config["cycle_ms"], ""
         if setting is not None:
             ms, source = setting, "setting"
@@ -264,7 +318,7 @@ class Core:
              "recording": {"file": os.path.basename(self.recording_path), "types": len(rec.types),
                            "nodes": len(rec.nodes), "slaves": len(rec.slaves), "soe": len(rec.soe),
                            "coe": len(rec.coe_entries)},
-             "bus": self.bus_state(),
+             "mode": self.mode_state(), "bus": self.bus_state(),
              "modules": self.sim.devices.state() if self.sim.devices else None,
              "accesses": self.sim.count, "log_file": self.log_path, "cycle_ms": self.config["cycle_ms"],
              "cycle": {**self.cycle, "trigger": self.dl.status.get("trigger", "timer") if self.dl else "timer",
@@ -273,6 +327,82 @@ class Core:
                        "tripped": bool(self.dl and self.dl.status.get("tripped"))},
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s
+
+    # --- the mode ----------------------------------------------------------------------------------------------
+
+    @property
+    def mode(self) -> str:
+        return self.config["mode"] or "simulated"
+
+    def _bus_path(self) -> str:
+        return os.path.join(self.master_cfg_dir, "ethercat.xml")
+
+    def configured_bus(self):
+        """The bus the real master runs (its ENI in the active configuration), or None."""
+        from app.eni import Bus
+        now = file_id(self._bus_path())
+        if now != self._configured[0]:
+            bus = None
+            try:
+                with open(self._bus_path(), "rb") as f:
+                    bus = Bus.parse(f.read())
+            except FileNotFoundError:
+                pass
+            except Exception as e:
+                self.log(f"{self._bus_path()}: {e}")
+            self._configured = (now, bus)
+        return self._configured[1]
+
+    def simulated_names(self) -> list:
+        """The devices chosen as simulated for the hybrid mode."""
+        return [n for n, d in self._devices_json().items() if isinstance(d, dict) and d.get("hybrid")]
+
+    def ports(self) -> list:
+        try:
+            names = [n for _, n in socket.if_nameindex()]
+        except OSError:
+            names = []
+        names = sorted(n for n in names if n != "lo" and n not in MASTER_PORTS and not n.startswith(("veth", "docker")))
+        return names if self.config["port"] in names else [self.config["port"]] + names
+
+    def mode_state(self) -> dict:
+        bus, chosen = self.configured_bus(), set(self.simulated_names())
+        refused = self.mode == "simulated" and self.dl and MASTER_STATE in self.dl.status.get("rejected", [])
+        return {"mode": self.mode, "error": self.mode_error or ("another app has the EtherCAT master's nodes: the EtherCAT Master app must be disabled in this mode" if refused else ""),
+                "port": self.config["port"], "ports": self.ports(), "line": self.dl.status.get("hybrid") if self.dl else None,
+                "devices": [{"name": d.name, "position": d.position, "address": d.phys_addr, "simulated": d.name in chosen, "why_not": line.why_not(d)}
+                            for d in (bus.devices if bus else [])]}
+
+    def set_mode(self, mode: str, port: str = None, simulated: list = None) -> dict:
+        """Only while ctrlX is in SERVICE: the scheduler task comes, goes or gets another cycle time."""
+        if mode not in MODES:
+            raise ValueError('mode must be "simulated", "hybrid" or "off"')
+        names = self.simulated_names() if simulated is None else simulated
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError("simulated must be a list of device names")
+        cfg = validate({**self.config, "mode": mode, "port": port or self.config["port"]})
+        if mode == "hybrid":
+            bus = self.configured_bus()
+            problem = line.check(bus, names) if bus else "the EtherCAT master has no configuration (ENI) yet: download one with I/O Engineering or I/O Configurator"
+            if problem:
+                raise ValueError(problem)
+        try:
+            state = self.bus.read("scheduler/admin/state")["state"]
+        except Exception:
+            state = "SERVICE"                      # development mode, or an older ctrlX without this node
+        if state != "SERVICE":
+            raise ValueError(f"ctrlX must be in SERVICE to change the mode (it is in {state})")
+        if simulated is not None:
+            devices = self._devices_json()
+            for n in set(devices) | set(names):
+                entry = devices.setdefault(n, {})
+                entry.pop("hybrid", None)
+                if n in names:
+                    entry["hybrid"] = True
+            _write(os.path.join(self.data_dir, "devices.json"), json.dumps({n: d for n, d in devices.items() if d}, indent=1).encode())
+        self.settings.update({"mode": cfg["mode"], "port": cfg["port"]})
+        self.restart(f"mode {mode}")
+        return self.mode_state()
 
     # --- bus file, modules, devices (app data; each change restarts the bus) ---------------------------------
 
@@ -293,6 +423,8 @@ class Core:
 
     def put_eni(self, eni: bytes, ini: bytes = b"") -> dict:
         from app.eni import Bus
+        if self.mode != "simulated":
+            raise ValueError("the real EtherCAT master has the bus: download the ENI to it with I/O Engineering or I/O Configurator")
         try:
             bus = Bus.parse(eni, ini)
         except Exception as e:
@@ -450,6 +582,8 @@ class Core:
 
     def request_state(self, new: str, name: str = None) -> dict:
         """The master's EtherCAT state, or one device's (name), as a write to the Data Layer node would change it."""
+        if self.mode != "simulated":
+            raise ValueError("the real EtherCAT master decides the states")
         sim, pos = self.sim, None
         if name is not None:
             pos = next((d.position for d in (sim.master.bus.devices if sim.master else []) if d.name == name), None)
@@ -462,13 +596,19 @@ class Core:
 
     def bus_state(self) -> dict:
         m = self.sim.master
+        state = self.sim.state["currentState"]
+        if self.mode != "simulated":
+            try:
+                state = self.bus.read(MASTER_STATE)["response"]["currentState"]
+            except Exception:
+                state = ""
         if not m:
             return {"source": self.eni_source, "state": self.sim.state["currentState"], "devices": []}
-        return {"source": self.eni_source, "state": self.sim.state["currentState"], "cycle_us": m.bus.cycle_us, "input_bytes": m.in_size,
+        return {"source": self.eni_source, "state": state, "cycle_us": m.bus.cycle_us, "input_bytes": m.in_size,
                 "output_bytes": m.out_size,
                 "devices": [{"position": d.position, "address": d.phys_addr, "name": d.name,
                              "vendor_id": d.identity.get("vendorId"), "product_code": d.identity.get("productCode"),
-                             "protocols": d.protocols, "al": self.sim.al.get(d.position, 8), "recorded": d.position in self.sim.rec_pos}
+                             "protocols": d.protocols, "al": self.sim.al.get(d.position, None if self.mode != "simulated" else 8), "recorded": d.position in self.sim.rec_pos}
                             for d in m.bus.devices]}
 
     def stop(self):

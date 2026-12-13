@@ -20,6 +20,8 @@ active configuration's load/save hooks: app/framework/web.py).
                                 fieldbus_config node and is saved with the master's configuration)
   PUT    /bus/state             {"state": "init"|"preop"|"safeop"|"op"}: the master's EtherCAT state (rw)
   PUT    /devices/<name>/ethercat-state   the same for one device (not above the master's)      (rw)
+  GET    /mode                  simulated | hybrid | off, the port, the devices that can be simulated in hybrid mode
+  PUT    /mode                  {"mode", "port", "simulated": [device names]}; only while ctrlX is in SERVICE   (rw.modules)
   PUT    /modules               body = a .ecsm module file                                 (rw.modules)
   DELETE /modules/<name>        remove an uploaded module                                  (rw.modules)
   PATCH  /devices/<name>        {"module": name|""|null} (rw.modules), {"settings": {...}} (rw)
@@ -80,6 +82,8 @@ class RequestHandler(ApiHandler):
         ("PUT", r"/bus", "put_bus"),
         ("PUT", r"/bus/source", "put_bus_source"),
         ("PUT", r"/bus/state", "put_bus_state"),
+        ("GET", r"/mode", "get_mode"),
+        ("PUT", r"/mode", "put_mode"),
         ("PUT", r"/modules", "put_module"),
         ("DELETE", r"/modules/([^/]+)", "delete_module"),
         ("PATCH", r"/devices/([^/]+)", "patch_device"),
@@ -131,6 +135,14 @@ class RequestHandler(ApiHandler):
         if state not in ("init", "preop", "safeop", "op"):
             raise HttpError(400, 'state must be "init", "preop", "safeop" or "op"')
         return state
+
+    def get_mode(self):
+        self.send_json(200, core.mode_state())
+
+    def put_mode(self):
+        self.need("modules")
+        d = self.read_json()
+        self.send_json(200, core.set_mode(d.get("mode"), d.get("port"), d.get("simulated")))
 
     def put_module(self):
         self.need("modules")

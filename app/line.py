@@ -415,13 +415,7 @@ class Line:
         return new, code
 
     def _go(self, i, al) -> bool:
-        pos, sim = self.plan.devices[i].position, self.sim
-        with sim.lock:
-            sim.al[pos] = al
-            if sim.devices:
-                sim.devices.transition(pos, al)
-                return sim.devices.runs[pos].status != "failed"
-        return True
+        return self.sim.device_state_by_line(self.plan.devices[i].position, al)
 
     def _sync_managers_wrong(self, i, want, regs: bytes) -> int:
         for n, (start, length, control, state) in self.plan.sms[i].items():
