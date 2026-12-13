@@ -700,3 +700,9 @@ socket (an app may not open one; the bundle, in the automation core, may).
   `scheduler/tasks/ecatsim/watchdog/cyclic/error-count/reset`. No restart of the automation core needed. Since 0.10.2 the page says it and has
   a button for it. MOTION's stored errors need `diagnosis/confirm/all-errors` and SERVICE -> OPERATING.
 - MOTION reads P-0-3892 at boot; the simulated drive's .par doesn't have it: one warning (0C1F0000), no effect seen.
+- **CoE drives on the wire (after 0.10.2, 2026-12-13).** A two-axis Elmo Titanium as the last device. Its start-up commands write PDO
+  mappings (0x1600, 0x1610, 0x1700, 0x1A00, 0x1A10, 0x1B00) that belong to plugged modules: they are in the ENI, not in the ESI's
+  dictionary, and a refusal keeps the master from leaving PreOp. `SmallDictionary` in `app/line.py` takes them now (`own`).
+  Bench (Automation Core + SOEM as master, seven simulated devices, 1 ms task): all 11 start-up writes accepted, OP, both axes enabled,
+  asked +10000/-5000 and moved exactly that, 0 of 4621 cycles short, PreOp -> OP again OK. Not yet with the ctrlX master and MOTION.
+  The module's own warning "startup write 0x1600:0: ... does not exist" (`modules/sdk/coe.rs`) still comes; it has no effect.
