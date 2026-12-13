@@ -46,7 +46,7 @@ class RtBundleTest(unittest.TestCase):
         self.addCleanup(setattr, rtbundle, "rt", None)
         r = WATCHDOG + "/cyclic/error-reaction/"
         self.bus = FakeBus({PROPERTIES: {"name": "ecatsim", "cycletime": 20000}, WATCHDOG: {"type": "NONE"}, r + "error-class": {"type": "F6"},
-                            r + "configuration": {"type": "CONTINUE"}, r + "max-consecutive-errors": 1})
+                            r + "configuration": {"type": "DISABLE"}, r + "max-consecutive-errors": 1})
         self.bus.create = self.bus.nodes.__setitem__           # as the scheduler: the node is there then
         self.n = nodes(self.bus)
 
@@ -61,6 +61,7 @@ class RtBundleTest(unittest.TestCase):
         self.assertEqual(self.n.status["trigger"], "stopped")
         self.check(cycles=250)                                 # the watchdog is set and read back, then it is armed
         self.assertEqual(self.bus.nodes[WATCHDOG + "/cyclic/error-reaction/max-consecutive-errors"], Nodes.WATCHDOG_LIMIT)
+        self.assertEqual(self.bus.nodes[WATCHDOG + "/cyclic/error-reaction/configuration"], {"type": "CONTINUE"})     # a late cycle must not stop it
         self.assertEqual(self.bus.nodes[PROPERTIES], {"name": "ecatsim", "cycletime": 4000})
         self.assertEqual(self.rt.calls[1:], [(13, 4000)])
         self.assertEqual((self.n.status["trigger"], self.n.status["watchdog"], self.n.status["avg_us"]), ("scheduler", "on", 12.3))
@@ -109,8 +110,10 @@ class RtBundleTest(unittest.TestCase):
         self.check()
         self.assertEqual(self.n.status["halted"], "")
         state["state"] = "OPERATING"
+        self.check()                                           # not running yet, the late cycles still counted
+        self.assertEqual(self.n.status["halted"], "")
         self.check(cycles=9)
-        self.bus.nodes[rtbundle.ERRORS] = 101
+        self.bus.nodes[rtbundle.ERRORS] = Nodes.WATCHDOG_LIMIT + 1
         self.rt.trace = lambda: {"step": 7, "index": 1, "tick": 4711}
         self.check()
         self.check()

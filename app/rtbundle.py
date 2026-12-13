@@ -356,9 +356,10 @@ class Nodes(dlnodes.DlNodes):
     def _set_watchdog(self) -> bool:
         """It counts the missed time slots. The scheduler stops a task after max-consecutive-errors, and that is a
         system error (F6, all axes stop) whatever the class says, so that limit is only for a task that hangs;
-        cycles that take too long stop the devices in the bundle itself ("tripped"). True: it is as set here."""
+        cycles that take too long stop the devices in the bundle itself ("tripped"). CONTINUE: with DISABLE one late cycle
+        stopped the task for good, and in hybrid mode the whole line with it (X3, 2026-12-13). True: it is as set here."""
         reaction = WATCHDOG + "/cyclic/error-reaction/"
-        want = {"max-consecutive-errors": self.WATCHDOG_LIMIT, "error-class": {"type": "F0"}, "configuration": {"type": "DISABLE"}}
+        want = {"max-consecutive-errors": self.WATCHDOG_LIMIT, "error-class": {"type": "F0"}, "configuration": {"type": "CONTINUE"}}
         try:
             if self.bus.read(WATCHDOG)["type"] != "CYCLE":
                 self.bus.create(WATCHDOG, {"type": "CYCLE"})
@@ -418,8 +419,8 @@ class Nodes(dlnodes.DlNodes):
         if not running:
             try:
                 n = self.bus.read(ERRORS)
-                if n <= self.WATCHDOG_LIMIT and not self.status.get("halted") and self.bus.read("scheduler/admin/state")["state"] == "SERVICE":
-                    n = 0                        # stands because of SERVICE; single late cycles before that
+                if n < self.WATCHDOG_LIMIT:      # late cycles only; it stands because of SERVICE or starts just now
+                    n = 0
             except Exception:                    # no watchdog yet
                 pass
         if not n:
