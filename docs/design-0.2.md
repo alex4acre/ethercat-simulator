@@ -399,7 +399,9 @@ A CoE servo drive with one or more axes (the Elmo Titanium: two). Details at the
 - **Objects** are used where the ENI puts them, process data or SDO. The variable names don't matter.
 - **States** as in CiA 402, one change per cycle; quick stop option 5 to 8 stays in quick stop, others switch off; fault reset on the
   rising edge of bit 7. Below Op the axes are off.
-- **Modes:** cyclic position, velocity and torque, homing (ends at once, position = home offset). Others are not taken over.
+- **Modes:** cyclic position, velocity and torque, homing (ends at once, position = home offset). Others are not taken over. With MOTION
+  only cyclic position and homing were tried. MOTION demands position mode for a normal axis (not open-loop); velocity and torque need
+  their values in the process data and the axis profile. Its manual: COE_CALC_CONTROL (third-party drives) supports position mode only.
 - **No load model:** the position is this cycle's target. Torque comes from the machine side. Terminals per axis: Position, Velocity,
   Enabled, Torque (`Axis1_Position`, ... with several axes), in the drive's own units.
 - **Values the ESI leaves empty:** most drive ESIs give none. At the conversion subindex 0 gets the number of entries, and the CiA 402
