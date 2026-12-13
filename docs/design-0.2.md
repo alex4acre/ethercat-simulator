@@ -350,7 +350,7 @@ One module for all I/O: the channels come from the ENI, each is a terminal (§4.
 other module fits better; others are assigned on the page.
 
 **CoE (1.1.0, app 0.7.0).** The user uploads the device's ESI in the device's box; without it the device has no CoE and its I/O
-works the same. `modules/sdk/coe.rs` answers for the module, so the later cia402 module uses the same file.
+works the same. `modules/sdk/coe.rs` answers for the module, and for cia402 (§5.3).
 
 - Manifest: `"mailbox": ["CoE"]` and a data entry with `"kind": "coe"` (`.xml`, `.json`). For this kind the core converts and
   checks the file, the module gets a compact dictionary (format in `coe.rs`), not XML.
@@ -389,9 +389,30 @@ The earlier plan, of which the slots are still open:
   - setting `loopback`: output channel n → input channel n where both exist.
 - **Coupler values:** UP/UL supply voltages (24.0 V) and state bits as on the real coupler (recorded on .22, 12-10).
 
-### 5.3 Later: cia402
+### 5.3 cia402 (0.8.0)
 
-A CiA 402 drive (the Elmo Titan on .22 used it): 0x6040/0x6041 state machine, modes, actual values.
+A CoE servo drive with one or more axes (the Elmo Titanium: two). Details at the top of `modules/cia402/src/lib.rs`.
+
+- **Picked** for every CoE device with 0x6040 in its process data (manifest: `"matches": [{"objects": ["0x6040"]}]`, above a vendor's
+  general module, below one for exactly this product). The ESI or parameter file is required, as the .par for soe-servo.
+- **Axes:** one per control word, 0x800 apart (0x6040, 0x6840, ...). MOTION uses the same offset for the profile's drive number.
+- **Objects** are used where the ENI puts them, process data or SDO. The variable names don't matter.
+- **States** as in CiA 402, one change per cycle; quick stop option 5 to 8 stays in quick stop, others switch off; fault reset on the
+  rising edge of bit 7. Below Op the axes are off.
+- **Modes:** cyclic position, velocity and torque, homing (ends at once, position = home offset). Others are not taken over.
+- **No load model:** the position is this cycle's target. Torque comes from the machine side. Terminals per axis: Position, Velocity,
+  Enabled, Torque (`Axis1_Position`, ... with several axes), in the drive's own units.
+- **Values the ESI leaves empty:** most drive ESIs give none. At the conversion subindex 0 gets the number of entries, and the CiA 402
+  objects in `app/coe.py` (`DRIVE`) a usable value, marked `"assumed": true`: 20 bit encoder, position in increments, rated current 5 A
+  and torque 10 Nm, ... They are not the real drive's.
+- **PC bench, 2026-12-12** (real MOTION, Elmo Titanium ESI, both axes as CANopen_over_Ethercat with COE_CALC_CONTROL): boot to Running,
+  enable, relative moves at the same time with exact end positions, MOTION's homing (writes 0x607C, 0x6060 = 6, back to 8), absolute
+  move, fault on axis 1 while axis 2 goes on, reset; no invalid telegram. 31 us per cycle on average for the bus of three devices.
+  MOTION reads 0x1000, 0x100A, 0x6060, 0x6061, 0x6502, 0x60D5 to 0x60D8 and tries 0x60CA and 0x2C82:2, which the Elmo doesn't have.
+  New axes need a save and Service -> Operating: the profile reads the drive only then.
+- **Not there:** profile modes, touch probe, emergency messages, the safety module (its process data stays 0), objects of plugged
+  modules (the Elmo's PDO mappings 0x1600, 0x1A00, ...: the ENI's startup writes to them are logged as not existing).
+- **Not compared with a real Elmo.**
 
 ## 6. Storage
 
@@ -523,7 +544,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.6.0 | the devices run in a realtime bundle in the Automation Core, in the scheduler task `ecatsim` (§12 point 3b); the 0.5.4 helper is gone |
 | 0.6.1 | 0.6.0 also served the recorded `map` and `info` nodes of the areas, so MOTION got the wrong map with any bus other than the recorded one |
 | 0.7.0 | CoE for I/O devices: generic-io 1.1.0, object dictionary from the ESI, parameter file (§5.2) |
-| later | cia402 |
+| 0.8.0 | CoE servo drives: cia402 1.0.0 (§5.3) |
 
 ## 12. Open points
 

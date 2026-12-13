@@ -15,7 +15,7 @@
 // The answers are the bytes the real master hands on (ETG.1000.6 SDO information), checked against ctrlX I/O recorded on a
 // ctrlX CORE X3. The error texts seen on the real master are marked; the others are its texts in wording only.
 
-use crate::ecsm::{self, Config, Json};
+use crate::ecsm::{self, Config, Json, Var};
 
 const NO_PROTOCOL: &str = "Ecat CoE: Protocol not supported";                       // seen
 const UNSUPPORTED: &str = "Ecat SDO: Unsupported access to an object";              // seen (padding)
@@ -104,6 +104,48 @@ fn check(e: &Entry, data: &[u8]) -> Result<(), &'static str> {
         return Err(RANGE);
     }
     Ok(())
+}
+
+/// One value for the cyclic part of a module: in the process data when the ENI maps it, else in the dictionary.
+pub struct Slot {
+    object: usize,
+    entry: usize,
+    stored: Var,
+    mapped: Option<(bool, Var)>,    // inputs?
+}
+
+#[allow(dead_code)] // not every module has a cyclic part that uses objects
+impl Coe {
+    pub fn slot(&self, index: u16, sub: u8) -> Option<Slot> {
+        let (object, entry) = self.find(index as i64, sub as i64).ok()?;
+        let e = &self.objects[object].entries[entry];
+        if e.bits == 0 || e.bits > 64 || e.varying || e.access == 0 {
+            return None;
+        }
+        let var = |at| Var { name: String::new(), bitoffset: at, bitsize: e.bits, signed: matches!(e.dtype, 2 | 3 | 4 | 0x15), typ: String::new() };
+        Some(Slot { object, entry, stored: var(0), mapped: e.pdo.map(|(inputs, at)| (inputs, var(at))) })
+    }
+
+    /// What the master commands: the outputs when the object is mapped there, else the last SDO write.
+    pub fn get(&self, s: &Slot, outputs: &[u8]) -> i64 {
+        match &s.mapped {
+            Some((false, v)) => v.get(outputs),
+            _ => s.stored.get(&self.objects[s.object].entries[s.entry].value),
+        }
+    }
+
+    /// What the device reports: for SDO, and in the inputs when the object is mapped there.
+    pub fn set(&mut self, s: &Slot, value: i64, inputs: &mut [u8]) {
+        s.stored.put(&mut self.objects[s.object].entries[s.entry].value, value);
+        if let Some((true, v)) = &s.mapped {
+            v.put(inputs, value);
+        }
+    }
+
+    /// The objects mapped into the inputs.
+    pub fn mapped_inputs(&self) -> Vec<(u16, u8)> {
+        self.objects.iter().flat_map(|o| o.entries.iter().filter(|e| matches!(e.pdo, Some((true, _)))).map(move |e| (o.index, e.sub))).collect()
+    }
 }
 
 impl Coe {
@@ -321,6 +363,7 @@ fn latin1(s: &str) -> Vec<u8> {
 }
 
 /// The answer of a device without CoE.
+#[allow(dead_code)]
 pub fn none() -> Json {
     ecsm::error(NO_PROTOCOL)
 }

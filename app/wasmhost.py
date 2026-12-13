@@ -88,8 +88,9 @@ class Package:
     def settings_defaults(self) -> dict:
         return {s["key"]: s.get("default") for s in self.manifest.get("settings") or [] if "key" in s}
 
-    def match_score(self, identity: dict, protocols: list) -> int:
-        """How well the module fits a device: 0 = not at all; more fields matched = higher."""
+    def match_score(self, identity: dict, protocols: list, objects=()) -> int:
+        """How well the module fits a device: 0 = not at all; more fields matched = higher. "objects": CoE objects that must be
+        in its process data (above a vendor's general module, below one for exactly this product)."""
         best = 0
         for m in self.manifest.get("matches") or []:
             score = 1
@@ -104,6 +105,8 @@ class Package:
                     score = 0
                 else:
                     score += 1
+            if score and m.get("objects"):
+                score = score + 3 if {int(o, 16) for o in m["objects"]} <= set(objects) else 0
             best = max(best, score)
         return best
 

@@ -1,0 +1,19 @@
+{
+  "name": "cia402",
+  "version": "1.0.0",
+  "abi": 1,
+  "title": "CoE servo drive (CiA 402), one or more axes",
+  "matches": [{"objects": ["0x6040"], "protocols": ["CoE"]}],
+  "mailbox": ["CoE"],
+  "cycle_steps": 200000,
+  "data": [
+    {"key": "coe", "title": "Object dictionary (CoE)", "types": [".xml", ".json"], "kind": "coe", "per": "device", "required": true,
+     "note": "The drive's ESI file (.xml), or a parameter file (.json) downloaded here and edited. Values the ESI leaves empty are filled in and marked \"assumed\"."}
+  ],
+  "settings": [
+    {"key": "power", "title": "Main power present", "type": "bool", "default": true,
+     "note": "Off: the axes can't be switched on; an enabled axis goes to Fault with error code 3220 (DC link undervoltage)."},
+    {"key": "fault", "title": "Fault", "type": "text", "default": "",
+     "note": "Error code in hex, e.g. 8611: every axis goes to Fault with it. For one axis only: 2:8611. Empty it, then reset the fault from the control."}
+  ]
+}

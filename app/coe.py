@@ -191,6 +191,8 @@ def _entry(sub, name, typ, bits, flags, value, index=None, choices=None):
     if choices:
         e["choices"] = choices
     e["value"] = _zero(typ, bits) if value is None else value
+    if value is None:
+        e["_empty"] = True                                 # the ESI gives no value: _fill
     return e
 
 
@@ -278,6 +280,39 @@ def find_device(root, identity):
     return dev, "" if rev == revision else f"The ESI has revision 0x{rev:X} of this device, the bus has 0x{revision:X}"
 
 
+# CiA 402 drives: values for what their ESIs leave empty (a drive with encoder resolution 0 can't be used). A servo drive
+# with a 20 bit encoder, position and velocity in increments. (index, subindex) of the first axis, the others are 0x800 apart.
+DRIVE = {(0x605A, 0): 2, (0x605C, 0): 1, (0x605D, 0): 1, (0x605E, 0): 2, (0x6007, 0): 1, (0x6060, 0): 8, (0x6061, 0): 8,
+         (0x6065, 0): 0xFFFFFFFF, (0x6072, 0): 3000, (0x6073, 0): 3000, (0x6075, 0): 5000, (0x6076, 0): 10000,
+         (0x6079, 0): 320000, (0x607F, 0): 52428800, (0x6080, 0): 3000, (0x608F, 1): 1048576, (0x608F, 2): 1,
+         (0x6090, 1): 1048576, (0x6090, 2): 1, (0x6091, 1): 1, (0x6091, 2): 1, (0x6092, 1): 1048576, (0x6092, 2): 1,
+         (0x6096, 1): 1, (0x6096, 2): 1, (0x6097, 1): 1, (0x6097, 2): 1, (0x60A8, 0): 0x00B50000, (0x60A9, 0): 0x00B50300,
+         (0x60AA, 0): 0x00B55700, (0x60C2, 1): 1, (0x60C2, 2): -3, (0x60E0, 0): 3000, (0x60E1, 0): 3000,
+         (0x6502, 0): 0x3A0}                               # homing, cyclic position, velocity and torque
+
+
+def _fill(objects: dict):
+    """Values for entries the ESI gives none for: the number of entries in subindex 0, and for drives DRIVE ("assumed")."""
+    drive = "0x6040" in objects
+    for o in objects.values():
+        index, last = int(o["index"], 16), o["entries"][-1]["sub"]
+        for e in o["entries"]:
+            if not e.pop("_empty", False):
+                continue
+            if o["object"] != "var" and e["sub"] == 0 and e["access"] == "ro":
+                e["value"] = last
+            elif drive:
+                first = index if index < 0x6800 else 0x6000 + (index - 0x6000) % 0x800
+                value = 0x20192 if index == 0x1000 else 1 if index in (0x1010, 0x1011) and e["sub"] == 1 \
+                    else DRIVE.get((first, e["sub"])) if 0x6000 <= index < 0xA000 else None
+                if value is not None:
+                    try:
+                        e["value"] = decode(encode(value, e["type"], e["bits"]), e["type"], e["bits"])
+                        e["assumed"] = True
+                    except CoeError:
+                        pass
+
+
 def from_esi(data: bytes, identity: dict, filename: str = "") -> dict:
     try:
         root = parse_xml(data)
@@ -296,6 +331,7 @@ def from_esi(data: bytes, identity: dict, filename: str = "") -> dict:
             x = _object(o, types)
             if x:
                 objects.setdefault(x["index"], x)
+    _fill(objects)
     for e in objects.get("0x1018", {}).get("entries", []):      # what the bus says about the device, not the ESI
         key = {1: "vendorId", 2: "productCode", 3: "revisionNumber", 4: "serialNumber"}.get(e["sub"])
         if key and e["type"] != "PADDING" and identity.get(key):
@@ -351,6 +387,7 @@ def add_startup(d: dict, writes: list):
         for e, b in parts:
             if e["type"] != "PADDING":
                 e["value"] = decode(b, e["type"], e["bits"])
+                e.pop("assumed", None)
                 e["startup"] = True
 
 

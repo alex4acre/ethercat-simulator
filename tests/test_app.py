@@ -441,7 +441,7 @@ class BusWebTest(WebTest):
         self.assertTrue(d["source"].startswith("active configuration"), d["source"])
         self.assertTrue(os.path.exists(os.path.join(web.core.master_cfg_dir, "ethercat.xml")))
         s, b = self.call("GET", "/bus")
-        self.assertEqual([x["status"] for x in b["modules"]["devices"]], ["running", "running", "no module"])
+        self.assertEqual([x["status"] for x in b["modules"]["devices"]], ["running", "running", "failed"])
         self.assertEqual(web.core.sim.areas["input"]["size"], 240)
         s, d = self.call("PUT", "/bus/source", {"source": "builtin"})
         self.assertEqual((s, len(d["devices"])), (200, 1))

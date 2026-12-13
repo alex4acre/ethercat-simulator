@@ -52,7 +52,7 @@ class MachineTest(unittest.TestCase):
     def test_modules(self):
         got = {r.device.name: (r.pkg.name if r.pkg else "", r.status) for r in self.sim.devices.runs}
         self.assertEqual(got.pop(DRIVE), ("soe-servo", "running"))
-        self.assertEqual(got.pop("Titan_01280002"), ("", "no module"))       # not Rexroth: chosen on the page
+        self.assertEqual(got.pop("Titan_01280002"), ("cia402", "failed"))     # a drive: needs its ESI
         self.assertEqual(set(got.values()), {("generic-io", "running")}, got)
 
     def test_digital(self):

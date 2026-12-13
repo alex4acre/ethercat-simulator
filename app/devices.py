@@ -159,7 +159,7 @@ class DeviceSet:
                     run.error = f"module {want!r} is not installed"
                     continue
             else:
-                scored = sorted(((p.match_score(d.identity, d.protocols), p) for p in self.packages),
+                scored = sorted(((p.match_score(d.identity, d.protocols, {e.index for x in d.pdos for e in x.entries}), p) for p in self.packages),
                                 key=lambda x: -x[0])
                 if scored and scored[0][0] > 0:
                     pkg = scored[0][1]
@@ -226,9 +226,9 @@ class DeviceSet:
         for run in self.runs:
             if not run.pkg:
                 continue
-            missing = [s["key"] for s in run.pkg.manifest.get("data") or [] if s.get("required") and s["key"] not in run.data_files]
+            missing = [s.get("title") or s["key"] for s in run.pkg.manifest.get("data") or [] if s.get("required") and s["key"] not in run.data_files]
             if missing:
-                run.status, run.error = "failed", f"data missing: {', '.join(missing)} (upload it for this device)"
+                run.status, run.error = "failed", f"file missing, upload it for this device: {', '.join(missing)}"
                 continue
             d = run.device
 
