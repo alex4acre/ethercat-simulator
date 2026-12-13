@@ -297,18 +297,20 @@ class ChipTest(unittest.TestCase):
 @unittest.skipUnless(wasmhost.available(), "wasmtime is not there")
 class MasterTest(unittest.TestCase):
     NAMES = IO
+    ENI = ENI
 
     def setUp(self):
-        with open(ENI, "rb") as f:
+        with open(self.ENI, "rb") as f:
             self.bus = Bus.parse(f.read())
         import xml.etree.ElementTree as ET
-        self.root = ET.parse(ENI).getroot()
+        self.root = ET.parse(self.ENI).getroot()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         for n in self.NAMES:
             if n.startswith("Drive"):                                      # its parameter file, as uploaded on the page
                 os.makedirs(os.path.join(self.tmp.name, "devices", n))
                 shutil.copy(os.path.join(DATA, "devices", "ctrlX_DRIVE_XCS2_F_H_SoE_", "par.par"), os.path.join(self.tmp.name, "devices", n))
+        self.files()
         self.sim = Sim(Recording(os.path.join(DATA, "master.jsonl")), bus=self.bus, data_dir=self.tmp.name, builtin_dir=DATA, app_log=lambda s: None, cache_dir=self.tmp.name, hybrid=self.NAMES)
         self.addCleanup(self.sim.close)
         self.w = Wire(self.bus, self.NAMES, self.sim)
@@ -321,6 +323,9 @@ class MasterTest(unittest.TestCase):
                     c.find("Adp").text = str(-(d.position - self.devices[0].position) & 0xFFFF)
         self.m = Master(self.w, self.root, self.devices)
         self.d = {d.name: d for d in self.devices}
+
+    def files(self):
+        pass
 
     def test_start(self):
         self.m.go("IP")
@@ -530,6 +535,73 @@ class DriveTest(MasterTest):
             at, n = d.pd_in[0] // 8, d.pd_in[1] // 8
             self.assertEqual(data[at - 10:at - 10 + n], image[at:at + n])
             self.assertTrue(any(image[at:at + n]))
+
+
+class CoeDriveTest(MasterTest):
+    """A CoE servo drive with two axes (Elmo Titanium) behind real devices, with the start-up commands of the recorded bus."""
+    NAMES = ["Titan_01280002", "XB_EC_12_2", "XI190202", "XI422202", "XI522001", "XI112108"]
+    ENI = os.path.join(SRC, "recordings", "x3-22-1209", "master-22.xml")
+    test_outputs_stop = test_states_refused = test_small_dictionary = test_repeat_and_twice = test_eeprom = None
+
+    def files(self):
+        from app import coe
+        from tests.test_cia402 import drive_esi
+        d = next(d for d in self.bus.devices if d.name == self.NAMES[0])
+        os.makedirs(os.path.join(self.tmp.name, "devices", d.name))
+        with open(os.path.join(self.tmp.name, "devices", d.name, "coe.json"), "wb") as f:
+            whole = coe.from_esi(drive_esi(d.identity), d.identity, "drive.xml")
+            lists = [{"index": i, "name": n, "object": "array", "type": t, "entries": [
+                {"sub": k, "name": f"SubIndex {k:03}", "type": "USINT" if k == 0 else kind, "bits": 8 if k == 0 else bits, "access": "rw", "value": 0} for k in range(4)]}
+                for i, n, t, kind, bits in (("0x1C12", "Outputs assignment", "0x0006", "UINT", 16), ("0x1C13", "Inputs assignment", "0x0006", "UINT", 16),
+                                            ("0xF030", "Configured module list", "0x0007", "UDINT", 32))]       # as in the drive's real ESI
+            whole["objects"] = [o for o in whole["objects"] if o["index"] not in ("0x1C12", "0x1C13", "0xF030")] + lists
+            f.write(coe.dump(whole))
+
+    def up(self):
+        self.m.go("IP", "PS")
+        self.m.cyclic(bytes(200))
+        self.m.go("SO")
+
+    def test_start(self):
+        self.up()
+        self.assertEqual((self.w.line.state, self.w.lines, self.m.sdo_errors), ([8] * 6, [], []))
+
+    def test_pdos_of_plugged_modules(self):
+        """Not in the ESI's dictionary, only in the ENI: a master writes them at start-up and may read them."""
+        d = self.d[self.NAMES[0]]
+        self.m.go("IP")
+        self.assertEqual(self.m.upload(d, 0x1600, 0), b"\x02")
+        self.assertEqual(self.m.upload(d, 0x1600, 1), struct.pack("<I", 0x60400010))
+        self.assertEqual(self.m.upload(d, 0x1600, 0, whole=0x10), b"\x02\0" + struct.pack("<II", 0x60400010, 0x607A0020))
+        self.assertEqual(self.m.upload(d, 0x2FFF, 0), 0x06020000)                  # others are still refused
+        self.m.go("PS")
+        self.assertEqual((self.m.sdo_errors, self.m.upload(d, 0x1A10, 2)), ([], struct.pack("<I", 0x68640020)))
+
+    def test_both_axes_move(self):
+        d, w = self.d[self.NAMES[0]], self.w
+        self.up()
+        sms, places = line.sync_managers(d), {}
+        for side in ("input", "output"):
+            base = (d.pd_in if side == "input" else d.pd_out)[0]
+            for n, v in self.sim.areas[side]["vars"].items():
+                if n.startswith(d.name + "/") and n.rsplit(".", 1)[-1] in ("Controlword", "Target_position", "Statusword", "Position_actual_value"):
+                    places[n.split("/")[1][4], n.rsplit(".", 1)[-1]] = (v["bitoffset"] - base) // 8
+        out = bytearray(sms[2][1])
+
+        def cycle(control, targets):
+            for axis, t in zip("12", targets):
+                struct.pack_into("<H", out, places[axis, "Controlword"], control)
+                struct.pack_into("<i", out, places[axis, "Target_position"], t)
+            self.assertEqual(w.reg(5, d.phys_addr, sms[2][0], bytes(out))[1], 1)
+            w.cycle()
+            r, wkc = w.reg(4, d.phys_addr, sms[3][0], bytes(sms[3][1]))
+            self.assertEqual(wkc, 1)
+            return [(struct.unpack_from("<H", r, places[a, "Statusword"])[0] & 0x6F, struct.unpack_from("<i", r, places[a, "Position_actual_value"])[0]) for a in "12"]
+        self.assertEqual([cycle(c, (0, 0))[0][0] for c in (6, 7, 15)], [0x21, 0x23, 0x27])
+        for i in range(1, 11):
+            got = cycle(15, (i * 100, i * -50))
+        self.assertEqual(got, [(0x27, 1000), (0x27, -500)])
+        self.assertEqual(self.m.upload(d, 0x6064, 0), struct.pack("<i", 1000))     # over the mailbox at the same time
 
 
 class MailboxTest(unittest.TestCase):

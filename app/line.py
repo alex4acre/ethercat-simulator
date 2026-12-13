@@ -165,13 +165,17 @@ class SmallDictionary:
                   **{(0x1018, n): struct.pack("<I", i[k]) for n, k in enumerate(("vendorId", "productCode", "revisionNumber", "serialNumber"), 1)}}
         for index, direction in ((0x1C12, "Rx"), (0x1C13, "Tx")):
             self._list(index, [p.index for p in d.pdos if p.direction == direction])
+        for p in d.pdos:                              # what is in each PDO
+            self._list(p.index, [e.index << 16 | (e.sub & 0xFF) << 8 | e.bitlen & 0xFF for e in p.entries], "<I")
+        self.own = {p.index for p in d.pdos} | {0x1C12, 0x1C13} | {num(c.findtext("Index")) for c in (d.coe_init if d.coe_init is not None else [])
+                                                                   if 0x1600 <= num(c.findtext("Index")) < 0x1C00}
         self.whole = {}
 
-    def _list(self, index, values):
+    def _list(self, index, values, form="<H"):
         for k in [k for k in self.v if k[0] == index]:
             del self.v[k]
         self.v[(index, 0)] = bytes([len(values)])
-        self.v.update({(index, n): struct.pack("<H", x) for n, x in enumerate(values, 1)})
+        self.v.update({(index, n): struct.pack(form, x) for n, x in enumerate(values, 1)})
 
     def request(self, node, op, req) -> dict:
         key = (req.get("objectIndex"), req.get("subIndex") or 0)
@@ -182,13 +186,16 @@ class SmallDictionary:
             data = bytes(req["data"])
             if whole:
                 self.whole[key[0]] = data
-                if key[0] in (0x1C12, 0x1C13) and key[1] == 0 and len(data) >= 2:
-                    n = min(data[0], (len(data) - 2) // 2)
-                    self._list(key[0], struct.unpack_from(f"<{n}H", data, 2))
+                form = "<H" if key[0] in (0x1C12, 0x1C13) else "<I"
+                if key[0] in self.own and key[1] == 0 and len(data) >= 2:
+                    size = struct.calcsize(form)
+                    self._list(key[0], [struct.unpack_from(form, data, 2 + size * i)[0] for i in range(min(data[0], (len(data) - 2) // size))], form)
             else:
                 self.v[key] = data
             return {"response": {}}
         data = self.whole.get(key[0]) if whole else self.v.get(key)
+        if data is None and whole and key[0] in self.own and (key[0], 0) in self.v:
+            data = self.v[key[0], 0].ljust(2, b"\0") + b"".join(self.v[key[0], n] for n in range(1, self.v[key[0], 0][0] + 1) if (key[0], n) in self.v)
         if data is None:
             raise Abort(0x06090011 if any(k[0] == key[0] for k in self.v) else 0x06020000)
         return {"response": {"data": list(data)}}
@@ -246,6 +253,10 @@ class Mailbox:
     def _call(self, node, op, request) -> dict:
         r = self.ask("CoE", node, op, request)
         if r is None:
+            r = self.small.request(node, op, request)
+        elif "does not exist in the object dictionary" in r.get("error", "") and node == "sdo" and request.get("objectIndex") in self.small.own:
+            # PDOs of plugged modules (Elmo: 0x1600, 0x1A00, ...) are in the ENI, not in the ESI's dictionary; refused, the master
+            # would not get the device out of PreOp
             r = self.small.request(node, op, request)
         if "error" in r:
             raise Abort(next((code for text, code in ABORTS if text in r["error"]), GENERAL))
