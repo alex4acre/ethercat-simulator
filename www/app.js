@@ -32,7 +32,7 @@ function cycleNote(c) {
   const by = c.trigger === "scheduler" ? h("span", { title: "The ctrlX scheduler runs the devices in the task ecatsim, right after MOTION's task" }, "; run by the scheduler")
     : c.trigger === "stopped" ? warn("The task ecatsim doesn't run: the process data stands still. " + (c.trigger_error || "It only runs while the scheduler is in Setup or Operating"), "; the scheduler task doesn't run")
       : h("span", { title: "The scheduler doesn't run the devices: the process data runs unevenly against MOTION" + (c.trigger_error ? ". Reason: " + c.trigger_error : "") }, "; own timer");
-  const wd = c.tripped ? warn("Their cycle took longer than the cycle time several times in a row, so the simulator stopped them. MOTION's task is not affected", '. The devices were stopped: enter "automatic" or a number to start them again')
+  const wd = c.halted ? warn(c.halted, ". The watchdog stopped it: see Mode") : c.tripped ? warn("Their cycle took longer than the cycle time several times in a row, so the simulator stopped them. MOTION's task is not affected", '. The devices were stopped: enter "automatic" or a number to start them again')
     : c.watchdog.startsWith("not set") ? warn(c.watchdog, ". No watchdog on the scheduler task") : "";
   return c.warning ? h("span", { style: "color: var(--warn)", title: 'Set it to "automatic" to follow the scheduler' }, "Warning: " + c.warning) : h("span", {}, `Now ${c.ms} ms` + (from ? `, ${from}` : ""), by, wd);
 }

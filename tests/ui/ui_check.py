@@ -206,6 +206,8 @@ dc.key = ''; dcBusChanged();""")
       }
       return json(c.task ? [c.task] : []);
     }
+    if (path.endsWith('/error-count/reset')) { c.calls.push('reset ' + JSON.parse(o.body).type); c.halted = ''; return json(null); }
+    if (c.halted && method === 'GET' && path.endsWith('api/v1/mode')) { const d = await (await real(url, o)).json(); return json({ ...d, halted: c.halted }); }
     if (path.endsWith('/mode') && method === 'PUT' && !JSON.parse(o.body).check) c.calls.push('mode ' + JSON.parse(o.body).mode);
     return real(url, o);
   };
@@ -252,6 +254,11 @@ dc.key = ''; dcBusChanged();""")
     b.check(b.js("return !!document.querySelector('#driveconnect table').offsetParent"), "DRIVE Connect is there in Hybrid")
     b.js("window.scrollTo(0, 0)")
     b.shot("mode-hybrid")
+    b.js("window.confirm = () => true; cx.calls = []; cx.halted = \"the scheduler's watchdog stopped the task ecatsim after 101 missed cycles; the cycle was sending frame 1 (cycle 4711)\"")
+    b.check(b.until("$('mode').textContent.includes('This is a fault of the simulator') && $('mode').textContent.includes('not of EtherCAT or a cable') && $('mode').textContent.includes('sending frame 1')", timeout=10), "a stopped task is said, with the place")
+    b.shot("mode-halted")
+    b.js("[...document.querySelectorAll('#mode button')].find((x) => x.textContent === 'Reset task').click()")
+    b.check(b.until("cx.calls.join() === 'SERVICE,reset empty,OPERATING' && !$('mode').textContent.includes('This is a fault of the simulator')", timeout=20), "Reset task: SERVICE, reset, back")
     for mode, calls in (("off", "SERVICE,mode off,OPERATING"), ("simulated", "SERVICE,disable,mode simulated,OPERATING")):
         b.js("cx.calls = []; " + opening)
         b.until(dlg + " !== null")

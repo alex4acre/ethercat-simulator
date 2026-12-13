@@ -28,9 +28,16 @@ AREAS = ("input", "output", "from_devices", "to_devices")
 TASK = "ecatsim"                             # its task (rt.cpp)
 PROPERTIES = f"scheduler/tasks/{TASK}/properties"
 WATCHDOG = f"scheduler/tasks/{TASK}/watchdog"
+ERRORS = WATCHDOG + "/cyclic/error-count"
+STEPS = ("between two cycles", "at the start", "receiving frame {}", "answering frame {}", "sending frame {}", "watching the line",
+         "reading the shared areas", "in the module of device {}", "writing the shared areas", "at the end")     # rt.cpp, Trace::Step
 rt = None                                    # the connected Rt (connect()); None: no bundle
 error = "not on a ctrlX"                     # why not
 _candidate = None
+
+
+def where(step: int, index: int) -> str:
+    return STEPS[step].format(index + 1) if step < len(STEPS) else f"step {step}"
 
 
 def connect(system, wait: float = 0) -> bool:
@@ -95,6 +102,9 @@ class Rt:
 
     def stats(self, again=False) -> dict:
         return json.loads(self.call(11, bytes([again]))[4:])
+
+    def trace(self) -> dict:
+        return json.loads(self.call(18)[4:])
 
 
 class Host(wasmhost.Host):
@@ -249,7 +259,7 @@ class Nodes(dlnodes.DlNodes):
         self._offered = 0.0
         self._cycles = -1
         self._next_try = 0.0
-        self.status.update(trigger="stopped", trigger_error="", watchdog="", avg_us=0, max_us=0)
+        self.status.update(trigger="stopped", trigger_error="", watchdog="", avg_us=0, max_us=0, halted="", last_halt="")
 
     def _create_areas(self):
         for k, a in self.sim.areas.items():
@@ -384,6 +394,7 @@ class Nodes(dlnodes.DlNodes):
                     self.lost = self.lost or rt.stats()["session"] != rt.session
                 except Exception:
                     pass
+                self._hangs()
                 self._stop.wait(0.5)
             self._stop.wait(self.SYNC)
 
@@ -394,10 +405,46 @@ class Nodes(dlnodes.DlNodes):
         self._schedule(st)
         running = st["cycles"] != self._cycles
         self._cycles = st["cycles"]
+        self._halted(running)
         if st["tripped"] and not self.status.get("tripped"):
             self.log(f"The devices were stopped: their cycle took longer than {self.cycle_ms:g} ms several times in a row")
         self.status.update(cycles=st["cycles"], trigger="scheduler" if running else "stopped", tripped=st["tripped"],
                            avg_us=round(st["avg_us"], 1), max_us=st["max_us"], missed=st["busy"], device_skips=st["device_skips"])
+
+    def _halted(self, running: bool):
+        """The scheduler's watchdog stopped the task because a cycle didn't come back: it stays stopped until its error is reset
+        in SERVICE. In hybrid mode all devices of the line are lost then, the real ones too: it looks like a broken cable."""
+        n = 0
+        if not running:
+            try:
+                n = self.bus.read(ERRORS)
+                if n <= self.WATCHDOG_LIMIT and not self.status.get("halted") and self.bus.read("scheduler/admin/state")["state"] == "SERVICE":
+                    n = 0                        # stands because of SERVICE; single late cycles before that
+            except Exception:                    # no watchdog yet
+                pass
+        if not n:
+            self.status["halted"] = ""
+        elif not self.status.get("halted"):
+            try:
+                t = rt.trace()
+                at = f"the cycle was {where(t['step'], t['index'])} (cycle {t['tick']})"
+            except Exception as e:
+                at = f"where it was is not known ({e})"
+            self._halt(f"the scheduler's watchdog stopped the task {TASK} after {n} missed cycles; {at}")
+
+    def _hangs(self):
+        """The bundle refuses requests because a cycle holds the bus, and no watchdog has ended it."""
+        try:
+            t = rt.trace()
+        except Exception:
+            return
+        if t["step"] and t["age_us"] > 1000000 and not self.status.get("halted"):
+            self._halt(f"a cycle of the task {TASK} doesn't come back; it is {where(t['step'], t['index'])} (cycle {t['tick']})")
+
+    def _halt(self, text: str):
+        self.status["halted"] = text
+        self.status["last_halt"] = time.strftime("%Y-%m-%d %H:%M:%S ") + text
+        self.log("Realtime task: " + text)
 
     def _exchange(self):
         from app.sim import ESM

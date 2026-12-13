@@ -324,6 +324,7 @@ class Core:
              "cycle": {**self.cycle, "trigger": self.dl.status.get("trigger", "timer") if self.dl else "timer",
                        "trigger_error": self.dl.status.get("trigger_error", rtbundle.error) if self.dl else rtbundle.error,
                        "watchdog": self.dl.status.get("watchdog", "") if self.dl else "",
+                       "halted": self.dl.status.get("halted", "") if self.dl else "",
                        "tripped": bool(self.dl and self.dl.status.get("tripped"))},
              "served": self.dl.status if self.dl else None, "plug": self._plug}
         return s
@@ -370,6 +371,7 @@ class Core:
         refused = self.mode == "simulated" and self.dl and MASTER_STATE in self.dl.status.get("rejected", [])
         return {"mode": self.mode, "error": self.mode_error or ("another app has the EtherCAT master's nodes: the EtherCAT Master app must be disabled in this mode" if refused else ""),
                 "port": self.config["port"], "ports": self.ports(), "line": self.dl.status.get("hybrid") if self.dl else None,
+                "halted": self.dl.status.get("halted", "") if self.dl else "",
                 "devices": [{"name": d.name, "position": d.position, "address": d.phys_addr, "simulated": d.name in chosen, "why_not": line.why_not(d),
                              "drive": bool(d.dc or "SoE" in d.protocols)}
                             for d in (bus.devices if bus else [])]}

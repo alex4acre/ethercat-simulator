@@ -8,6 +8,7 @@
 
 const MASTER_APP = "snap_rexroth-ethercatmaster";
 const SCHEDULER = "/automation/api/v2/nodes/scheduler/admin/state";
+const TASK_RESET = "/automation/api/v2/nodes/scheduler/tasks/ecatsim/watchdog/cyclic/error-count/reset";
 const AXIS_OFF = ["DISABLED", "ERRORSTOP", "OUTDATED"];     // nothing moves and nothing is to be moved
 const MODES = {
   simulated: ["Simulated", "The simulator takes over EtherCAT: every device of the configuration is simulated, nothing is needed on the cable. The EtherCAT Master app is disabled."],
@@ -62,6 +63,7 @@ function masterRow() {
 function lineRows() {
   const l = modeData.line;
   if (modeData.mode !== "hybrid" || modeData.error) return [];
+  if (modeData.halted) return [["Network port", bad(`${modeData.port}, no answers`, "The simulator doesn't answer"), "The whole line is lost, also the real devices. The cable is not the reason"]];
   if (!l || !l.open) return [["Network port", bad(`${modeData.port} not open`, (l && l.error) || ""), (l && l.error) || "It opens when the scheduler starts the task"]];
   const now = Date.now();
   let rate = "";
@@ -79,10 +81,27 @@ function drawMode() {
   modeHost.replaceChildren(UI.settings([
     ["Mode", h("b", {}, label), what],
     modeData.error ? ["Problem", bad("not working", modeData.error), modeData.error] : null,
+    modeData.halted ? ["Realtime task", bad("stopped", modeData.halted), haltedNote()] : null,
     masterRow(),
     ...lineRows(),
     modeData.mode === "hybrid" ? ["Simulated devices", names.join(", "), `${names.length} simulated, ${real} real`] : null,
   ]));
+}
+/** The task stays stopped until its error is reset in SERVICE. */
+const haltedNote = () => h("span", {}, `This is a fault of the simulator, not of EtherCAT or a cable: ${modeData.halted}. `,
+  button("Reset task", "ctrlX to SERVICE, reset the task's watchdog error, ctrlX back. Axes must be switched off", null, resetTask));
+async function resetTask() {
+  if (modeBusy) return;
+  const before = await schedulerState();
+  if (!await UI.confirmWrite("Reset the simulator's task?", "ctrlX goes to SERVICE and back: MOTION, the PLC and all other realtime apps stop meanwhile. "
+    + "Errors MOTION has stored must be confirmed in the diagnostics of ctrlX afterwards.")) return;
+  modeBusy = true;
+  try {
+    await axesOff();
+    await goTo("SERVICE");
+    try { await ctrlxCall("Reset of the task's error", "PUT", TASK_RESET, { type: "empty" }); } finally { await goTo(before); }
+    banner("The simulator's task is reset", true);
+  } finally { modeBusy = false; await loadBus().catch(() => {}); }
 }
 /** After every bus poll (app.js). ctrlX's side is read every 15 s. */
 function modeChanged() {

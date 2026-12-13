@@ -100,6 +100,40 @@ class RtBundleTest(unittest.TestCase):
         self.check(cycles=27)
         self.assertFalse(self.n.status["tripped"])
 
+    def test_halted(self):
+        """A cycle hung and the watchdog stopped the task: said once, with the place, until the error is reset."""
+        state = self.bus.nodes["scheduler/admin/state"] = {"state": "SERVICE"}
+        self.check()
+        self.check(cycles=5)
+        self.bus.nodes[rtbundle.ERRORS] = 3                    # late cycles, then SERVICE: nothing is wrong
+        self.check()
+        self.assertEqual(self.n.status["halted"], "")
+        state["state"] = "OPERATING"
+        self.check(cycles=9)
+        self.bus.nodes[rtbundle.ERRORS] = 101
+        self.rt.trace = lambda: {"step": 7, "index": 1, "tick": 4711}
+        self.check()
+        self.check()
+        self.assertIn("in the module of device 2 (cycle 4711)", self.n.status["halted"])
+        self.assertEqual(sum("watchdog stopped" in s for s in self.n.lines), 1)
+        state["state"] = "SERVICE"
+        self.check()
+        self.assertTrue(self.n.status["halted"])
+        self.bus.nodes[rtbundle.ERRORS] = 0
+        self.check()
+        self.assertEqual(self.n.status["halted"], "")
+        self.assertIn("4711", self.n.status["last_halt"])
+
+    def test_hangs(self):
+        self.rt.trace = lambda: {"step": 4, "index": 0, "tick": 9, "age_us": 900}
+        self.n._hangs()
+        self.assertFalse(self.n.status.get("halted"))
+        self.rt.trace = lambda: {"step": 4, "index": 0, "tick": 9, "age_us": 2000000}
+        self.n._hangs()
+        self.n._hangs()
+        self.assertIn("sending frame 1 (cycle 9)", self.n.status["halted"])
+        self.assertEqual(len(self.n.lines), 1)
+
     def test_refused(self):
         self.check(sched="failed 7")
         self.assertIn("failed 7", self.n.status["trigger_error"])

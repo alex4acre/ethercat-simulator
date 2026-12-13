@@ -26,6 +26,8 @@
 #include <time.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -157,14 +159,35 @@ struct Memory {
     Bytes image, seen;                            // seen: the area's content at the last change (to_devices)
 };
 
+// Where the cycle is, for the day it doesn't come back: the scheduler's watchdog cancels the task then, and the last mark stays.
+// Read without any lock. No destructor clears it: a cancelled thread runs those too.
+struct Trace {
+    enum Step { NONE, START, RECEIVE, ANSWER, SEND, WATCH, READ_AREAS, DEVICE, WRITE_AREAS, END };
+    std::atomic<uint32_t> at{0}, cut_at{0}, cuts{0};                    // step << 16 | which frame or device
+    std::atomic<uint64_t> tick{0}, cut_tick{0};
+    std::atomic<int64_t> since{0};
+    void mark(Step s, uint32_t i = 0) { at.store(uint32_t(s) << 16 | (i & 0xFFFF), std::memory_order_relaxed); }
+    void begin(int64_t now) {
+        if (uint32_t last = at.load(std::memory_order_relaxed)) { cut_at = last; cut_tick = tick.load(); cuts++; }
+        tick++; since = now; mark(START);
+    }
+    std::string text(int64_t now) const {
+        uint32_t a = at, c = cut_at;
+        return "{\"step\":" + std::to_string(a >> 16) + ",\"index\":" + std::to_string(a & 0xFFFF) + ",\"tick\":" + std::to_string(tick) +
+            ",\"age_us\":" + std::to_string(since ? (now - since) / 1000 : 0) + ",\"cuts\":" + std::to_string(cuts) +
+            ",\"cut_step\":" + std::to_string(c >> 16) + ",\"cut_index\":" + std::to_string(c & 0xFFFF) + ",\"cut_tick\":" + std::to_string(cut_tick) + "}";
+    }
+};
+
 struct Bus {
-    std::mutex lock;                              // images and device table; held for copies only, the cycle tries it
+    Trace trace;
+    std::timed_mutex lock;                              // images and device table; held for copies only, the cycle tries it
     Memory area[AREAS];
     std::vector<Device> devices;
     bool running = false;
     int64_t period = 0;                           // ns; 0: no check
     uint32_t late = 0;
-    bool armed = false;                           // the watchdog was confirmed
+    std::atomic<bool> armed{false};                           // the watchdog was confirmed
     esc::Line line;                               // hybrid mode: chips and port
     Port port;
     uint32_t every = 1, tick = 0;                 // the devices run every so many ticks
@@ -177,19 +200,28 @@ struct Bus {
 
     void cycle() {
         int64_t t0 = now_ns();
-        std::unique_lock<std::mutex> l(lock, std::try_to_lock);
+        trace.begin(t0);
+        locked(t0);                               // the lock is free again before the mark goes
+        trace.mark(Trace::NONE);
+    }
+    void locked(int64_t t0) {
+        std::unique_lock<std::timed_mutex> l(lock, std::try_to_lock);
         if (!l) { busy++; return; }
         if (!armed) return;
         if (!port.is_open()) devices_cycle();
         else if (!tripped) {
             for (int i = 0; i < Port::PER_CYCLE; i++) {
+                trace.mark(Trace::RECEIVE, i);
                 int n = port.receive();
                 if (n < 0) break;
-                if (n && line.frame(port.frame(), n, t0, port.arrived())) port.send(n);
+                trace.mark(Trace::ANSWER, i);
+                if (n && line.frame(port.frame(), n, t0, port.arrived())) { trace.mark(Trace::SEND, i); port.send(n); }
             }
+            trace.mark(Trace::WATCH);
             line.watch(t0);
             if (++tick >= every) { tick = 0; devices_cycle(); }
         }
+        trace.mark(Trace::END);
         cycles++;
         int64_t t1 = now_ns(), d = t1 - t0;
         late = period && d > period ? late + 1 : 0;
@@ -203,6 +235,7 @@ struct Bus {
     }
     void devices_cycle() {
         uint8_t *p;
+        trace.mark(Trace::READ_AREAS);
         Memory &to = area[TO_DEVICES], &out = area[OUTPUT];
         if (to.owner && read(to, p)) {            // unchanged: values the app set stay
             if (memcmp(p, to.seen.data(), to.seen.size())) { memcpy(to.seen.data(), p, to.seen.size()); to.image = to.seen; }
@@ -210,12 +243,14 @@ struct Bus {
         }
         if (out.owner && read(out, p)) { memcpy(out.image.data(), p, out.image.size()); out.owner->endAccess(); }
         if (running && !tripped) for (Device &d : devices) {
+            trace.mark(Trace::DEVICE, &d - devices.data());
             if (d.line < 0) { if (!d.status) step(d); continue; }
             if (line.chips[d.line]->state() < 4) continue;                      // no process data below SafeOp
             line.outputs(d.line, area[OUTPUT].image.data());
             if (!d.status) step(d);
             line.inputs(d.line, area[INPUT].image.data());
         }
+        trace.mark(Trace::WRITE_AREAS);
         for (int k : {INPUT, FROM_DEVICES}) {
             Memory &a = area[k];
             if (a.owner && read(a, p)) { memcpy(p, a.image.data(), a.image.size()); a.owner->endAccess(); }
@@ -241,6 +276,11 @@ struct Bus {
         memcpy(area[INPUT].image.data() + d.in_off, base + d.in_ptr, d.in_len);
         if (d.from_len) memcpy(area[FROM_DEVICES].image.data() + d.from_off, base + d.from_ptr, d.from_len);
     }
+};
+
+struct Hold {                                     // the bus for a request: never longer than this, or a hanging cycle blocks the Data Layer too
+    std::unique_lock<std::timed_mutex> l;
+    explicit Hold(Bus &b) : l(b.lock, std::chrono::milliseconds(300)) { if (!l) throw Failure("the bus cycle doesn't come back"); }
 };
 
 class Task : public ICallable {
@@ -329,7 +369,7 @@ class Component : public comm::datalayer::IProviderNode {
         schedule(0);
         provider->unregisterNode(NODE);
         std::lock_guard<std::mutex> l(requests);
-        clear();
+        try { clear(); } catch (const Failure &) {}    // a hanging cycle still uses it
         provider->stop(); delete provider; provider = nullptr;
         wasm_engine_delete(engine); engine = nullptr;
         return CELIX_SUCCESS;
@@ -340,14 +380,14 @@ class Component : public comm::datalayer::IProviderNode {
     void schedule(uint32_t us) {
         if (us && factory) { state("ok"); return; }   // in already: the cycle time is a setting of the task
         if (factory) { sched->unregisterCallableFactory(factory, true); factory.reset(); }
-        { std::lock_guard<std::mutex> l(bus->lock); bus->armed = false; }
+        bus->armed = false;
         if (!us) { state("off"); return; }
         auto f = std::make_shared<Factory>(bus, us);
         SchedStatus s = sched->registerCallableFactory(std::shared_ptr<ICallableFactory2>(f), FACTORY);
         if (s == SchedStatus::SCHED_S_OK) { factory = f; state("ok"); } else state("failed " + std::to_string(int(s)));
     }
     void clear() {                                // the areas and everything of the app's last run
-        std::lock_guard<std::mutex> l(bus->lock);
+        Hold l(*bus);
         bus->running = false;
         bus->devices.clear();
         bus->line.chips.clear();                  // the port stays open: the real devices in front go on working
@@ -438,14 +478,14 @@ class Component : public comm::datalayer::IProviderNode {
             std::string address = r.text(); uint32_t size = r.get<uint32_t>(), rev = r.get<uint32_t>(); Bytes map = r.bytes(), image = r.bytes();
             if (image.size() != size || !size) throw Failure("bad size");
             Memory m; m.revision = rev; m.image = image; m.seen.assign(size, 0);
-            if (address.empty()) { std::lock_guard<std::mutex> l(bus->lock); bus->area[k] = m; break; }     // hybrid: the area is the real master's
+            if (address.empty()) { Hold l(*bus); bus->area[k] = m; break; }     // hybrid: the area is the real master's
             auto type = k == INPUT || k == FROM_DEVICES ? comm::datalayer::MemoryType_Input : comm::datalayer::MemoryType_Output;
             DlResult e = dl->createMemorySync(m.owner, address, provider, size, type);
             if (comm::datalayer::STATUS_FAILED(e)) throw Failure("creating " + address + ": " + e.toString());
             Variant v; v.setType(comm::datalayer::VariantType::FLATBUFFERS, map.size()); v.copyRaw(map.data(), map.size());
             e = m.owner->setMemoryMap(v);
             if (comm::datalayer::STATUS_FAILED(e)) { dl->deleteMemorySync(m.owner); throw Failure("map of " + address + ": " + e.toString()); }
-            std::lock_guard<std::mutex> l(bus->lock); bus->area[k] = m; break;
+            Hold l(*bus); bus->area[k] = m; break;
         }
         case 8: {                                                                                 // the device table
             std::vector<Device> all(r.get<uint32_t>() & 0xFFFF);
@@ -465,7 +505,7 @@ class Component : public comm::datalayer::IProviderNode {
                 if (!fits(OUTPUT, d.out_off, d.out_len) || !fits(INPUT, d.in_off, d.in_len) || !fits(FROM_DEVICES, d.from_off, d.from_len) || !fits(TO_DEVICES, d.to_off, d.to_len))
                     throw Failure("a device lies outside the bus images");
             }
-            std::lock_guard<std::mutex> l(bus->lock); bus->devices.swap(all); break;
+            Hold l(*bus); bus->devices.swap(all); break;
         }
         case 9: {                          // sync: running, patches (area, offset, bytes) -> the images, device status
             uint8_t run = r.get<uint8_t>(); uint32_t n = r.get<uint32_t>();
@@ -473,7 +513,7 @@ class Component : public comm::datalayer::IProviderNode {
             for (uint32_t i = 0; i < n; i++) { Patch p; p.k = r.get<uint8_t>(); p.off = r.get<uint32_t>(); p.b = r.bytes(); patches.push_back(std::move(p)); }
             size_t total = 64; for (Memory &m : bus->area) total += m.image.size() + 4;   // sizes change through the app only
             w.b.reserve(total + 8 * bus->devices.size());
-            std::lock_guard<std::mutex> l(bus->lock);
+            Hold l(*bus);
             bus->running = run;
             for (Patch &p : patches) {
                 if (p.k >= AREAS || uint64_t(p.off) + p.b.size() > bus->area[p.k].image.size()) throw Failure("bad patch");
@@ -494,7 +534,7 @@ class Component : public comm::datalayer::IProviderNode {
             struct { uint64_t cycles, busy, skips, rt_errors, sum; int64_t max, gap; bool tripped; uint32_t hist[8]; } c;
             uint8_t again = r.get<uint8_t>();
             {
-                std::lock_guard<std::mutex> l(bus->lock); Bus &b = *bus;
+                Hold l(*bus); Bus &b = *bus;
                 c = {b.cycles, b.busy, b.device_skips, b.rt_errors, b.sum_ns, b.max_ns, b.gap_max, b.tripped, {}}; memcpy(c.hist, b.hist, sizeof c.hist);
                 if (again) { b.cycles = b.busy = b.device_skips = b.rt_errors = b.sum_ns = 0; b.max_ns = b.last = b.gap_max = 0; memset(b.hist, 0, sizeof b.hist); }
             }
@@ -511,36 +551,37 @@ class Component : public comm::datalayer::IProviderNode {
                    w.put<uint32_t>(in->log.size()); for (auto &x : in->log) { w.put<int32_t>(x.first); w.bytes(x.second.data(), x.second.size()); } in->log.clear(); break; }
         case 13: {                                                                                // arm: the cycle time in us to check against
             uint32_t us = r.get<uint32_t>();
-            std::lock_guard<std::mutex> l(bus->lock); bus->period = us * 1000LL; bus->late = 0; bus->tripped = false; bus->armed = true; break;
+            Hold l(*bus); bus->period = us * 1000LL; bus->late = 0; bus->tripped = false; bus->armed = true; break;
         }
         case 14: {                         // hybrid: port ("" = off), ticks per device cycle, the chips, then per device of the table its chip
             std::string port = r.text(); uint32_t every = r.get<uint32_t>();
-            if (port.empty()) { std::lock_guard<std::mutex> l(bus->lock); bus->port.close(); bus->line.chips.clear(); for (Device &d : bus->devices) d.line = -1; break; }
+            if (port.empty()) { Hold l(*bus); bus->port.close(); bus->line.chips.clear(); for (Device &d : bus->devices) d.line = -1; break; }
             if (!every || every > 1000) throw Failure("bad device cycle");
             esc::Line line; size_t out, in, n;
-            { std::lock_guard<std::mutex> l(bus->lock); out = bus->area[OUTPUT].image.size(); in = bus->area[INPUT].image.size(); n = bus->devices.size(); }
+            { Hold l(*bus); out = bus->area[OUTPUT].image.size(); in = bus->area[INPUT].image.size(); n = bus->devices.size(); }
             line_io::setup(line, r, out, in);
             std::vector<uint32_t> at(r.get<uint32_t>() & 0xFFFF);
             for (auto &x : at) { x = r.get<uint32_t>(); if (x >= line.chips.size()) throw Failure("no such device on the line"); }
             if (at.size() != n) throw Failure("another device table");
-            std::lock_guard<std::mutex> l(bus->lock);
+            Hold l(*bus);
             if (!bus->port.is_open() || bus->port.name != port || bus->port.v.flood || bus->port.v.bad) { std::string e = bus->port.open(port); if (!e.empty()) throw Failure(e); }
             bus->line.chips.swap(line.chips); bus->line.bad = 0; bus->every = every; bus->tick = 0;
             for (size_t i = 0; i < n; i++) bus->devices[i].line = at[i];
             break;
         }
-        case 15: { w.b.reserve(4096); std::lock_guard<std::mutex> l(bus->lock); line_io::take(bus->line, w); break; }     // what the master wants
-        case 16: { w.b.reserve(256); std::lock_guard<std::mutex> l(bus->lock); line_io::give(bus->line, r, w, now_ns()); break; }     // answers
+        case 15: { w.b.reserve(4096); Hold l(*bus); line_io::take(bus->line, w); break; }     // what the master wants
+        case 16: { w.b.reserve(256); Hold l(*bus); line_io::give(bus->line, r, w, now_ns()); break; }     // answers
         case 17: {                                                                                // the port's statistics; 1 = and start again
             uint8_t again = r.get<uint8_t>(); Port::Values v; std::string name; uint64_t bad; bool open;
             {
-                std::lock_guard<std::mutex> l(bus->lock); Port &p = bus->port;
+                Hold l(*bus); Port &p = bus->port;
                 v = p.v; name = p.name; bad = bus->line.bad; open = p.is_open();
                 if (again) { bool f = p.v.flood; int b = p.v.bad; p.v = Port::Values(); p.v.flood = f; p.v.bad = b; bus->line.bad = 0; }
             }
             std::string s = "{\"open\":" + std::string(open ? "true" : "false") + ",\"bad\":" + std::to_string(bad) + "," + Port::text(name, v) + "}";
             w.bytes(s.data(), s.size()); break;
         }
+        case 18: { std::string s = bus->trace.text(now_ns()); w.bytes(s.data(), s.size()); break; }      // where the cycle is: takes no lock
         default: throw Failure("unknown request");
         }
         return w.b;

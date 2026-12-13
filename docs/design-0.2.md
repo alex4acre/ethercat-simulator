@@ -550,6 +550,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.9.0 | Modes Simulated, Hybrid (I/O devices), Off (§13) |
 | 0.10.0 | Hybrid: SoE servo drives and devices with distributed clocks (§13) |
 | 0.10.1 | Hybrid: mailbox status bit 0 ("written"), which the ctrlX master polls for answers; 0.10.0 stayed in PreOp on the X3 |
+| 0.10.2 | The cycle marks its steps (request 18, no lock), so a stop by the watchdog names the place; the page says that the task was stopped and resets it |
 
 ## 12. Open points
 
