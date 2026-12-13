@@ -5,6 +5,7 @@ master that sends what the real one sends: the start-up commands of a real ENI (
 
 import ctypes
 import os
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -114,6 +115,7 @@ class Master:
         self.w, self.root, self.devices = wire, root, devices
         self.count = 0
         self.sdo_errors = []
+        self.soe_writes = 0
 
     def command(self, c, name, where):
         cmd, adp, ado = num(c.findtext("Cmd")), num(c.findtext("Adp")), num(c.findtext("Ado"))
@@ -148,6 +150,12 @@ class Master:
                         r = self.sdo(d, bytes([0x21 | whole]) + struct.pack("<HBI", num(c.findtext("Index")), num(c.findtext("SubIndex")), len(data)) + data)
                         if r[2] == 0x80:
                             self.sdo_errors.append((d.name, r.hex()))
+                for c in d.soe_init.findall("InitCmd") if d.soe_init is not None else []:
+                    if t in [x.text for x in c.findall("Transition")]:
+                        r = self.soe(d, 3, num(c.findtext("IDN")), num(c.findtext("Elements")), bytes.fromhex(c.findtext("Data")))
+                        self.soe_writes += 1
+                        if r[0] & 0x10:
+                            self.sdo_errors.append((d.name, c.findtext("Comment"), r.hex()))
                 for c in state:
                     self.command(c, d.name, t)
 
@@ -168,6 +176,12 @@ class Master:
                 assert wkc == 1
                 return r[5] & 0x0F, r[6:6 + struct.unpack_from("<H", r)[0]]
         raise AssertionError("no answer in the mailbox")
+
+    def soe(self, d, op, idn, elements, data=b"", drive=0):
+        """-> the SoE answer: opcode and error bit, elements, IDN or the parts still to come, data."""
+        kind, r = self.mailbox(d, 5, struct.pack("<BBH", op | drive << 5, elements, idn) + data)
+        assert kind == 5, (kind, r)
+        return r
 
     def sdo(self, d, request):
         """-> the CoE answer: 2 bytes header, then the SDO."""
@@ -218,7 +232,8 @@ class ChipTest(unittest.TestCase):
         self.assertEqual(line.check(self.bus, IO), "")
         self.assertEqual(line.check(self.bus, IO[2:]), "")
         self.assertIn("Digout is real and comes after buscoupler", line.check(self.bus, ["buscoupler", "DigIn"]))
-        self.assertIn("Servo drives", line.check(self.bus, ["Drive3"] + IO))
+        self.assertEqual(line.check(self.bus, ["Drive3"] + IO), "")            # drives too (0.10.0)
+        self.assertIn("Digout is real and comes after Drive3", line.check(self.bus, ["Drive3", "buscoupler", "DigIn"]))
         self.assertIn("no device", line.check(self.bus, []))
         self.assertIn("not on the bus", line.check(self.bus, ["Pump"]))
         with self.assertRaises(line.LineError):
@@ -275,6 +290,7 @@ class ChipTest(unittest.TestCase):
 
 @unittest.skipUnless(wasmhost.available(), "wasmtime is not there")
 class MasterTest(unittest.TestCase):
+    NAMES = IO
 
     def setUp(self):
         with open(ENI, "rb") as f:
@@ -283,16 +299,20 @@ class MasterTest(unittest.TestCase):
         self.root = ET.parse(ENI).getroot()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.sim = Sim(Recording(os.path.join(DATA, "master.jsonl")), bus=self.bus, data_dir=self.tmp.name, builtin_dir=DATA, app_log=lambda s: None, cache_dir=self.tmp.name, hybrid=IO)
+        for n in self.NAMES:
+            if n.startswith("Drive"):                                      # its parameter file, as uploaded on the page
+                os.makedirs(os.path.join(self.tmp.name, "devices", n))
+                shutil.copy(os.path.join(DATA, "devices", "ctrlX_DRIVE_XCS2_F_H_SoE_", "par.par"), os.path.join(self.tmp.name, "devices", n))
+        self.sim = Sim(Recording(os.path.join(DATA, "master.jsonl")), bus=self.bus, data_dir=self.tmp.name, builtin_dir=DATA, app_log=lambda s: None, cache_dir=self.tmp.name, hybrid=self.NAMES)
         self.addCleanup(self.sim.close)
-        self.w = Wire(self.bus, IO, self.sim)
+        self.w = Wire(self.bus, self.NAMES, self.sim)
         self.addCleanup(self.w.close)
         # the ENI's positions count from the first real drive; ours hang on the wire alone here
-        self.devices = [d for d in self.bus.devices if d.name in IO]
+        self.devices = [d for d in self.bus.devices if d.name in self.NAMES]
         for d in self.devices:
             for c in d.xml.findall("InitCmds/InitCmd"):
                 if c.findtext("Cmd") in ("1", "2"):
-                    c.find("Adp").text = str(-(d.position - 3) & 0xFFFF)
+                    c.find("Adp").text = str(-(d.position - self.devices[0].position) & 0xFFFF)
         self.m = Master(self.w, self.root, self.devices)
         self.d = {d.name: d for d in self.devices}
 
@@ -383,6 +403,121 @@ class MasterTest(unittest.TestCase):
         self.assertEqual(self.w.reg(5, d.phys_addr, 0x1000, box)[1], 0)     # full
 
 
+class DriveTest(MasterTest):
+    """Two SoE servo drives in front of the I/O devices: parameters, the line's time, and an axis that follows."""
+    NAMES = ["Drive2Sim", "Drive3"] + IO
+    # only what is different with drives: the rest of MasterTest counts five devices
+    test_outputs_stop = test_states_refused = test_small_dictionary = test_repeat_and_twice = test_eeprom = None
+
+    def up(self):
+        self.m.go("IP", "PS")
+        self.m.cyclic(bytes(200))
+        self.m.go("SO")
+
+    def test_start(self):
+        self.up()
+        self.assertEqual((self.w.line.state, self.w.lines, self.m.sdo_errors, self.m.soe_writes), ([8] * 7, [], [], 24))
+
+    def test_parameters(self):
+        d = self.d["Drive2Sim"]
+        self.m.go("IP")
+        self.assertEqual(self.m.soe(d, 1, 32, 0x40), bytes.fromhex("02402000") + b"\x05\x03")
+        self.assertEqual(self.m.soe(d, 3, 36, 0x40, struct.pack("<i", 1234))[:4], bytes.fromhex("04402400"))
+        self.assertEqual(self.m.soe(d, 1, 36, 0x40)[4:], struct.pack("<i", 1234))
+        both = self.m.soe(d, 1, 36, 0x46)                                  # name, attribute, value in one answer
+        n = struct.unpack_from("<H", both, 4)[0]
+        self.assertEqual((both[8:8 + n], both[8 + n + 4:]), (b"Target velocity", struct.pack("<i", 1234)))
+        for idn, elements, code in ((39999, 0x40, 0x1001), (17, 0x08, 0x4001), (17, 0x20, 0x6001), (17, 0x00, 0x1009)):
+            r = self.m.soe(d, 1, idn, elements)
+            self.assertEqual((r[0] & 0x17, struct.unpack_from("<H", r, 4)[0]), (0x12, code), idn)
+        self.assertEqual(self.m.soe(d, 1, 32, 0x40, drive=1)[0] & 0x10, 0x10)      # one axis only
+        r = self.m.soe(d, 1, 17, 0x40)                                      # the list of all parameters comes in parts
+        data, parts = r[4:], 1
+        while r[0] & 8:
+            left, r = struct.unpack_from("<H", r, 2)[0], self.m.answer(d)[1]
+            data, parts = data + r[4:], parts + 1
+            self.assertEqual(struct.unpack_from("<H", r, 2)[0], left - 1 if r[0] & 8 else 17)
+        self.assertGreater(parts, 2)
+        self.assertEqual(len(data), 4 + struct.unpack_from("<H", data)[0])
+        # a write in two parts: no answer before the last one
+        sm, box = line.sync_managers(d)[0], lambda b, i: (struct.pack("<HHBB", len(b), 0, 0, 5 | i << 4) + b).ljust(1024, b"\0")
+        self.w.reg(5, d.phys_addr, sm[0], box(struct.pack("<BBH", 3 | 8, 0x40, 1) + b"\x10\x27", 6))
+        self.w.line.step()
+        self.w.line.step()
+        self.assertEqual(self.w.reg(4, d.phys_addr, 0x80D, b"\0")[0][0] & 8, 0)
+        self.m.count = 0
+        self.assertEqual(self.m.soe(d, 3, 36, 0x40, b"\0\0")[0], 4)
+        self.assertEqual(self.m.soe(d, 1, 36, 0x40)[4:], struct.pack("<i", 10000))
+
+    def test_network_address(self):
+        d = self.d["Drive3"]
+        self.m.go("IP")
+        data = bytes.fromhex(d.xml.findtext("Mailbox/EoE/InitCmds/InitCmd/Data"))
+        self.assertEqual(self.m.mailbox(d, 2, data), (2, b"\x03\0\0\0"))
+        with self.assertRaisesRegex(AssertionError, "no answer"):
+            self.m.mailbox(d, 2, b"\0\1\0\0" + bytes(60))                  # an Ethernet frame
+
+    def test_the_lines_time(self):
+        w, (a, b) = self.w, (self.d["Drive2Sim"].phys_addr, self.d["Drive3"].phys_addr)
+        self.m.go("IP")
+        self.assertEqual(w.reg(4, a, 8, b"\0\0")[0], b"\x0c\0")               # with DC, 64 bit; the I/O without
+        self.assertEqual(w.reg(4, self.d["DigIn"].phys_addr, 8, b"\0\0")[0], b"\0\0")
+        # the delay measurement: every chip latches the frame on its way there and back
+        self.assertEqual(w.reg(8, 0, 0x900, bytes(4))[1], 7)
+        there = [struct.unpack("<II", w.reg(4, x, 0x900, bytes(8))[0]) for x in (a, b)]
+        self.assertTrue(there[0][0] < there[1][0] < there[1][1] < there[0][1], there)
+        # a real drive in front sent its time (ARMW with a position that is not ours)
+        ref = 846123456789012345
+        self.assertEqual(w.reg(13, 5, 0x910, struct.pack("<Q", ref))[1], 7)
+        now = [struct.unpack("<Q", w.reg(4, x, 0x910, bytes(8))[0])[0] for x in (a, b)]
+        self.assertEqual(now, [ref + MS, ref + 2 * MS])                    # counts on by itself
+        self.assertEqual(w.reg(4, a, 0x92C, bytes(4))[0], bytes(4))        # in step, says the chip
+        w.reg(5, a, 0x92C, b"\5\5\5\5")
+        self.assertEqual(w.reg(4, a, 0x92C, bytes(4))[0], bytes(4))
+        w.reg(5, a, 0x9A0, struct.pack("<II", 4 * MS, 0))                  # SYNC0 every 4 ms from a start time on
+        w.reg(5, a, 0x990, struct.pack("<Q", ref))
+        w.reg(5, a, 0x980, b"\0\3")
+        t = struct.unpack("<Q", w.reg(4, a, 0x990, bytes(8))[0])[0]
+        self.assertEqual((t - ref) % (4 * MS), 0)
+        self.assertGreater(t, ref + 4 * MS)
+        # ours is the first one with a clock: its own time goes out, and on to the next
+        w.reg(8, 0, 0x910, bytes(32))
+        t1 = struct.unpack("<Q", w.reg(13, 0, 0x910, bytes(8))[0])[0]
+        t2 = struct.unpack("<Q", w.reg(4, b, 0x910, bytes(8))[0])[0]
+        self.assertEqual(t2 - t1, MS)
+
+    def test_the_drive_follows(self):
+        self.up()
+        var = lambda area, n: next(v for v in self.sim.variables(area) if v["name"] == "Drive2Sim/" + n)["value"]
+        out, where = bytearray(200), self.sim.areas["output"]["vars"]
+        from app import shm
+        def put(n, v):
+            image = bytearray(len(self.sim.images["output"]))
+            image[:] = self.sim.images["output"]
+            shm.put(image, where["Drive2Sim/" + n], v)
+            out[:len(image)] = image
+        def run(n):
+            for _ in range(n):
+                self.m.cyclic(bytes(out))
+                self.w.cycle()
+                self.w.line.step()
+        run(5)
+        at = var("input", "AT.Position_Controller_Position_actual_value")
+        put("MDT.Cyclic_Position_control_Command_value", at)
+        run(5)
+        for toggle in range(400):                                          # drive on, enable, no halt; the toggle bit moves
+            put("MDT.Servodrive_profile_Control_word", 0xE000 | (toggle & 1) << 10)
+            run(1)
+        status = var("input", "AT.Servodrive_profile_Status_word")
+        self.assertEqual(status >> 14 & 3, 3, hex(status))                 # in control
+        for i in range(1, 101):
+            put("MDT.Cyclic_Position_control_Command_value", at + 10 * i)
+            run(1)
+        run(200)
+        self.assertAlmostEqual(var("input", "AT.Position_Controller_Position_actual_value"), at + 1000, delta=20)
+        self.assertEqual(self.w.line.state, [8] * 7)
+
+
 class MailboxTest(unittest.TestCase):
     """Long objects and lists, against a stand-in for the module."""
 
@@ -391,7 +526,7 @@ class MailboxTest(unittest.TestCase):
             d = Bus.parse(f.read()).devices[7]
         self.store = {}
 
-        def ask(node, op, req):
+        def ask(protocol, node, op, req):
             if node == "object_dictionary_list":
                 return {"response": {"indices": list(range(0x1000, 0x1000 + 300))}} if req["listType"] == "all" else {"response": {"indices": [300, 0, 0, 0, 0]}}
             if node != "sdo":

@@ -26,7 +26,7 @@ h4 { margin: 12px 0 4px; }
 .btn-row { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
 .module-log { white-space: pre-wrap; }
 /* the mode: what makes no sense in it is hidden (the state buttons are left out by app.js) */
-[data-mode=off] :is(#bus, #driveconnect, #status, #summary, #images, #modules), [data-mode=hybrid] :is(#driveconnect, #bus .ui-sec-btns) { display: none; }
+[data-mode=off] :is(#bus, #driveconnect, #status, #summary, #images, #modules), [data-mode=hybrid] #bus .ui-sec-btns { display: none; }
 dialog.mode-dlg { width: min(860px, 94vw); max-height: 92vh; padding: 0; border: 1px solid var(--line); background: var(--card); color: var(--text); }
 dialog.mode-dlg::backdrop { background: rgba(0, 0, 0, .4); }
 .mode-dlg > * { padding: 12px 18px; }

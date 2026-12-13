@@ -7,7 +7,8 @@ What the master waits for with a timeout of its own is done here, outside the cy
 
   check(bus, names)      which devices can be simulated, and whether the chosen ones are at the end of the line
   Plan                   what the bundle needs per device: EEPROM, where its process data is in the chip and in the images
-  Line                   the answers: state requests -> the device's module, CoE -> the module or a small dictionary
+  Line                   the answers: state requests -> the device's module, CoE -> the module or a small dictionary,
+                         SoE -> the module
 """
 
 import struct
@@ -83,10 +84,6 @@ def copies(d) -> list:
 
 def why_not(d) -> str:
     """Why a device can't be simulated on the wire yet ("": it can)."""
-    if "SoE" in d.protocols:
-        return "Servo drives can't be simulated in hybrid mode yet"
-    if d.dc:
-        return "Devices with distributed clocks can't be simulated in hybrid mode yet"
     try:
         copies(d)
     except LineError as e:
@@ -127,7 +124,7 @@ class Plan:
         b = struct.pack("<I", len(self.devices))
         for d, sms in zip(self.devices, self.sms):
             rom, rows = sii.build(d, sms), copies(d)
-            b += struct.pack("<I", len(rom)) + rom + struct.pack("<I", len(rows)) + b"".join(struct.pack("<BIII", *r) for r in rows)
+            b += struct.pack("<I", len(rom)) + rom + struct.pack("<BI", bool(d.dc), len(rows)) + b"".join(struct.pack("<BIII", *r) for r in rows)
         return b
 
 
@@ -142,6 +139,19 @@ LISTS = ("length", "all", "rxPDOMap", "txPDOMap", "storedForReplacement", "start
 class Abort(Exception):
     def __init__(self, code):
         super().__init__(f"0x{code:08X}")
+        self.code = code
+
+
+# SoE (ETG.1000.6, Sercos): the elements of a parameter in the order they are sent, and the modules' errors
+ELEMENTS = ((0x01, "dataState"), (0x02, "name"), (0x04, "attribute"), (0x08, "unit"), (0x10, "minValue"), (0x20, "maxValue"), (0x40, "value"))
+SOE_ERRORS = (("Does not exist", 0x1001), ("Element not supported", 0x1009), ("No unit", 0x4001), ("No minimum", 0x5001), ("No maximum", 0x6001),
+              ("write protected", 0x7004), ("not readable", 0x7001))
+SOE_GENERAL = 0x7009                  # the operation data can't be changed or read now
+
+
+class SoeError(Exception):
+    def __init__(self, code):
+        super().__init__(f"0x{code:04X}")
         self.code = code
 
 
@@ -185,14 +195,16 @@ class SmallDictionary:
 
 
 class Mailbox:
-    """One device's mailbox (ETG.1000.6): CoE with SDO and SDO information; everything else is refused."""
+    """One device's mailbox (ETG.1000.6): CoE with SDO and SDO information, SoE, and of EoE only the
+    network address the master sets at start-up (Ethernet frames go nowhere); everything else is refused."""
 
     def __init__(self, device, ask, size: int):
-        self.ask, self.size = ask, size              # ask(node, op, request) -> {"response"} / {"error"} / None (no dictionary)
-        self.coe = "CoE" in device.protocols
+        self.ask, self.size = ask, size              # ask(protocol, node, op, request) -> {"response"} / {"error"} / None (no module for it)
+        self.protocols = set(device.protocols)
         self.small = SmallDictionary(device)
         self.count, self.last = 0, b""
         self.up, self.down, self.toggle = None, None, 0
+        self.soe_in = bytearray()                     # an SoE write that comes in parts
 
     def handle(self, box: bytes) -> list:
         """A request as it came -> the answers, ready to send."""
@@ -205,7 +217,12 @@ class Mailbox:
         self.last = box[:6 + length]
         if len(body) < length:
             return [self._box(0, struct.pack("<HH", 1, 8))]      # wrong size
-        if kind & 0x0F != 3 or not self.coe or length < 2:
+        if kind & 0x0F == 5 and "SoE" in self.protocols and length >= 4:
+            return self._soe(body)
+        if kind & 0x0F == 2 and "EoE" in self.protocols and length >= 4:
+            answer = {2: 3, 4: 5}.get(body[0] & 0x0F)            # set address / set filter -> done; Ethernet frames: dropped
+            return [self._box(2, struct.pack("<HH", answer, 0))] if answer else []
+        if kind & 0x0F != 3 or "CoE" not in self.protocols or length < 2:
             return [self._box(0, struct.pack("<HH", 1, 2))]      # protocol not supported
         service = struct.unpack_from("<H", body)[0] >> 12
         if service == 2:
@@ -227,11 +244,53 @@ class Mailbox:
         return self._box(3, struct.pack("<H", service << 12) + body)
 
     def _call(self, node, op, request) -> dict:
-        r = self.ask(node, op, request)
+        r = self.ask("CoE", node, op, request)
         if r is None:
             r = self.small.request(node, op, request)
         if "error" in r:
             raise Abort(next((code for text, code in ABORTS if text in r["error"]), GENERAL))
+        return r.get("response") or {}
+
+    def _soe(self, b: bytes) -> list:
+        """Read or write one parameter. Header: opcode (3 bits), more parts follow, error, drive number (3 bits); the elements;
+        the IDN, or while more parts follow their number."""
+        op, more, drive, elements, idn = b[0] & 7, b[0] & 8, b[0] >> 5, b[1], struct.unpack_from("<H", b, 2)[0]
+        if op not in (1, 3):
+            return []                                # answers and notifications
+        head = op + 1 | drive << 5
+        try:
+            if op == 3:
+                self.soe_in += b[4:]
+                if len(self.soe_in) > 1 << 18:
+                    self.soe_in = bytearray()
+                    raise SoeError(0x7003)           # too long
+                if more:
+                    return []
+            data, self.soe_in = bytes(self.soe_in), bytearray()
+            if drive:
+                raise SoeError(0x1001)
+            if op == 3:
+                names = [n for bit, n in ELEMENTS if elements & bit]
+                if len(names) != 1:
+                    raise SoeError(0x1009)
+                self._soe_call("write", {"idn": idn, "elementFlags": names[0], "data": list(data)})
+                return [self._box(5, struct.pack("<BBH", head, elements, idn))]
+            if not elements or elements & 0x80:
+                raise SoeError(0x1009)
+            data = b"".join(bytes(self._soe_call("read", {"idn": idn, "elementFlags": n}).get("data") or []) for bit, n in ELEMENTS if elements & bit)
+        except SoeError as e:
+            return [self._box(5, struct.pack("<BBHH", head | 0x10, elements, idn, e.code))]
+        room = self.size - 10
+        parts = [data[i:i + room] for i in range(0, len(data), room)] or [b""]
+        left = len(parts) - 1
+        return [self._box(5, struct.pack("<BBH", head | (8 if i < left else 0), elements, left - i if i < left else idn) + p) for i, p in enumerate(parts)]
+
+    def _soe_call(self, op, request) -> dict:
+        r = self.ask("SoE", "", op, request)
+        if r is None:
+            raise SoeError(0x1001)
+        if "error" in r:
+            raise SoeError(next((code for text, code in SOE_ERRORS if text in r["error"]), SOE_GENERAL))
         return r.get("response") or {}
 
     def _write(self, index, sub, whole, data):
@@ -334,9 +393,9 @@ class Line:
         self.error = ""
 
     def _ask(self, pos):
-        def ask(node, op, request):
+        def ask(protocol, node, op, request):
             with self.sim.lock:
-                return self.sim.devices.mailbox(pos, "CoE", op, request, node) if self.sim.devices else None
+                return self.sim.devices.mailbox(pos, protocol, op, request, node) if self.sim.devices else None
         return ask
 
     def start(self):

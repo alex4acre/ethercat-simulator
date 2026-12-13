@@ -53,7 +53,7 @@ def build(d, sms: dict) -> bytes:
     general[2] = general[3] = name
     if "CoE" in d.protocols:
         general[5] = 0x01 | 0x02 | 0x20                      # SDO, SDO information, complete access
-    general[4] = 0
+    general[6], general[7], general[8] = "FoE" in d.protocols, "EoE" in d.protocols, "SoE" in d.protocols
     struct.pack_into("<H", general, 16, 0x0011)              # both ports
     cats = [(GENERAL, bytes(general))]
     fmmu = ([1] if any(p.direction == "Rx" for p in d.pdos) else []) + ([2] if any(p.direction == "Tx" for p in d.pdos) else []) + ([3] if d.mbx_bits else [])

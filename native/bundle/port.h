@@ -88,6 +88,10 @@ class Port {
         last = t;
         return int(n);
     }
+    int64_t arrived() const {                                           // of the last frame, CLOCK_MONOTONIC
+        int64_t t = now(CLOCK_MONOTONIC), age = stamp ? now(CLOCK_REALTIME) - stamp : 0;
+        return age > 0 && age < OLD_NS ? t - age : t;
+    }
     void send(int n) {
         static const int64_t limits[BINS - 1] = {50, 100, 250, 500, 1000, 2000, 4000, 10000};
         if (::send(fd, data, n, MSG_DONTWAIT) != n) v.send_errors++;

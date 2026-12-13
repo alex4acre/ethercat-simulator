@@ -9,7 +9,7 @@ void line_delete(esc::Line *l) { delete l; }
 int line_setup(esc::Line *l, const uint8_t *d, size_t n) {
     try { Reader r{d, d + n}; line_io::setup(*l, r, 1 << 16, 1 << 16); return 0; } catch (const std::exception &) { return 1; }
 }
-int line_frame(esc::Line *l, uint8_t *f, size_t n, int64_t now) { return l->frame(f, n, now); }
+int line_frame(esc::Line *l, uint8_t *f, size_t n, int64_t now) { return l->frame(f, n, now, now); }
 void line_outputs(esc::Line *l, int i, uint8_t *image) { l->outputs(i, image); }
 void line_inputs(esc::Line *l, int i, const uint8_t *image) { l->inputs(i, image); }
 void line_watch(esc::Line *l, int64_t now) { l->watch(now); }

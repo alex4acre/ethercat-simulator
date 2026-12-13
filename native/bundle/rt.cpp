@@ -185,7 +185,7 @@ struct Bus {
             for (int i = 0; i < Port::PER_CYCLE; i++) {
                 int n = port.receive();
                 if (n < 0) break;
-                if (n && line.frame(port.frame(), n, t0)) port.send(n);
+                if (n && line.frame(port.frame(), n, t0, port.arrived())) port.send(n);
             }
             line.watch(t0);
             if (++tick >= every) { tick = 0; devices_cycle(); }

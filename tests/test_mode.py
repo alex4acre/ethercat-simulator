@@ -77,8 +77,9 @@ class ModeTest(unittest.TestCase):
     def test_choice(self):
         c = self.core()
         d = {x["name"]: x for x in c.mode_state()["devices"]}
-        self.assertEqual([n for n, x in d.items() if not x["why_not"]], IO)
-        for wrong in (["DigIn"], ["Drive3"] + IO, [], ["nobody"], "DigIn", [1]):
+        self.assertEqual([n for n, x in d.items() if x["why_not"]], [])
+        self.assertEqual([n for n, x in d.items() if x["drive"]], ["ctrlX_DRIVE_XCS2_F_H_SoE_", "Drive2Sim", "Drive3"])
+        for wrong in (["DigIn"], ["Drive3"], [], ["nobody"], "DigIn", [1]):
             with self.assertRaises(ValueError, msg=wrong):
                 c.set_mode("hybrid", "XF10", wrong)
         with self.assertRaises(ValueError):

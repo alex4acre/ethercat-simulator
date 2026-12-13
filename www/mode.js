@@ -164,8 +164,8 @@ async function openModeDialog() {
   const before = { state: ctrlx.state, master: ctrlx.master, mode: modeData.mode };
   const devices = modeData.devices.map((d) => ({ ...d }));
   const want = { mode: before.mode, port: modeData.port, master: before.master };
-  if (!devices.some((d) => d.simulated)) {          // suggestion: every device at the end of the line that can be
-    for (let i = devices.length - 1; i >= 0 && !devices[i].why_not; i--) devices[i].simulated = true;
+  if (!devices.some((d) => d.simulated)) {          // suggestion: the I/O devices at the end of the line, else the last device
+    for (let i = devices.length - 1; i >= 0 && !devices[i].why_not && (!devices[i].drive || i === devices.length - 1); i--) devices[i].simulated = true;
   }
   let offMaster = true;
   const options = h("div"), problem = h("p", { class: "mode-problem" }), plan = h("div"), dlg = h("dialog", { class: "mode-dlg" });
@@ -181,7 +181,7 @@ async function openModeDialog() {
       || (want.port === modeData.port && modeData.devices.every((d, i) => d.simulated === devices[i].simulated)));
     plan.replaceChildren(h("h4", { title: "Each step waits for the one before; nothing goes on after a failed one" }, "What happens"), same ? h("p", { class: "hint" }, "Nothing: this is how it is now.") : h("ol", {}, steps.map(([t]) => h("li", {}, t))),
       h("p", { class: "hint" }, before.state === "SERVICE" ? "ctrlX is in SERVICE and stays there." : "MOTION, the PLC and all other realtime apps stop while ctrlX is in SERVICE."
-        + (want.mode !== "simulated" && typeof dc === "object" && dc.files && dc.files.length ? " DRIVE Connect still knows simulated drives: press Remove under DRIVE Connect first." : "")));
+        + (want.mode === "off" && typeof dc === "object" && dc.files && dc.files.length ? " DRIVE Connect still knows simulated drives: press Remove under DRIVE Connect first." : "")));
     go.disabled = !!p || same;
     go.title = p || (same ? "This is how it is now" : "Do the steps above now");
   }
@@ -206,7 +206,7 @@ async function openModeDialog() {
           s.value = d.simulated ? "simulated" : "real";
           return s;
         } },
-        { label: "Note", hint: "Why a device can only be real", get: (d) => d.why_not || "", cls: "ui-wrap" },
+        { label: "Note", hint: "Servo drives, and why a device can only be real", get: (d) => d.why_not || (d.drive ? "Servo drive" : ""), cls: "ui-wrap" },
       ], devices, { key: (d) => d.name, cls: "mode-devices", empty: "No configuration" })] : []));
   }
   async function change() {

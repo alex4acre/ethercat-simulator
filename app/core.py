@@ -370,7 +370,8 @@ class Core:
         refused = self.mode == "simulated" and self.dl and MASTER_STATE in self.dl.status.get("rejected", [])
         return {"mode": self.mode, "error": self.mode_error or ("another app has the EtherCAT master's nodes: the EtherCAT Master app must be disabled in this mode" if refused else ""),
                 "port": self.config["port"], "ports": self.ports(), "line": self.dl.status.get("hybrid") if self.dl else None,
-                "devices": [{"name": d.name, "position": d.position, "address": d.phys_addr, "simulated": d.name in chosen, "why_not": line.why_not(d)}
+                "devices": [{"name": d.name, "position": d.position, "address": d.phys_addr, "simulated": d.name in chosen, "why_not": line.why_not(d),
+                             "drive": bool(d.dc or "SoE" in d.protocols)}
                             for d in (bus.devices if bus else [])]}
 
     def set_mode(self, mode: str, port: str = None, simulated: list = None, check: bool = False) -> dict:

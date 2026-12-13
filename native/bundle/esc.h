@@ -11,7 +11,10 @@
 //   Line::take() / al() / mail()  the app's side
 // No allocation, no waiting and no system call in frame(), outputs(), inputs() and watch(). The caller locks.
 //
-// Not here: distributed clocks (register 0x0008 says so), PHY management, EEPROM writes.
+// Distributed clocks: nothing is latched here, so no real clock is needed. A chip with DC takes the time the master sends past
+// every device (register 0x0910, the reference clock's) and counts on from there; it reports a difference of 0 to it.
+//
+// Not here: PHY management, EEPROM writes.
 
 #pragma once
 #include <stdint.h>
@@ -32,6 +35,8 @@ const uint8_t FULL = 0x08;                                              // sync 
 inline uint16_t u16(const uint8_t *p) { return p[0] | p[1] << 8; }
 inline uint32_t u32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24; }
 inline void put16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+inline int64_t i64(const uint8_t *p) { return int64_t(uint64_t(u32(p)) | uint64_t(u32(p + 4)) << 32); }
+inline void put64(uint8_t *p, int64_t v) { for (int i = 0; i < 8; i++) p[i] = uint64_t(v) >> 8 * i; }
 
 inline void copy_bits(uint8_t *to, uint32_t to_bit, const uint8_t *from, uint32_t from_bit, uint32_t n) {
     if (!((to_bit | from_bit | n) & 7)) { memcpy(to + to_bit / 8, from + from_bit / 8, n / 8); return; }
@@ -56,11 +61,14 @@ struct Chip {
     uint16_t al_value = 0;
     int64_t fed = 0;                                                    // last outputs (ns)
     int64_t now = 0;
+    bool dc = false, followed = false;                                  // followed: a time was received
+    int64_t arrived = 0, time_at = 0, time = 0;                         // of this frame (ns); the last time received, and when
+    int64_t here = 0, back = 0;                                         // ns from the port to this chip, and to the frame's way back
 
     uint8_t *sm(int i) { return &mem[0x800 + 8 * i]; }
     uint8_t state() const { return mem[0x130] & 0x0F; }
 
-    void start(const Bytes &sii, bool next) {
+    void start(const Bytes &sii, bool next, bool clock = false) {
         std::fill(mem.begin(), mem.end(), 0);
         eeprom = sii;
         mem[0] = 0x11; mem[2] = 0x02; mem[4] = FMMUS; mem[5] = SMS; mem[6] = 60; mem[7] = 0x0F;   // two network ports
@@ -68,6 +76,31 @@ struct Chip {
         mem[0x100] = 0x01; mem[0x130] = 1; mem[0x140] = eeprom.empty() ? 0 : eeprom[0];
         put16(&mem[0x400], 0x09C2); put16(&mem[0x410], 1000); put16(&mem[0x420], 1000); mem[0x440] = 1;   // 100 ms
         al_request = dropped = false; last_mail.clear();
+        dc = clock; followed = false;
+        if (dc) { mem[8] = 0x0C; mem[0x931] = 0x10; mem[0x935] = 0x0C; }   // DC, 64 bit; the chips' usual filter
+    }
+
+    // --- distributed clocks ----------------------------------------------------------------------------------------
+
+    int64_t local() const { return arrived + here; }
+    int64_t system_time() const { return followed ? time + (arrived - time_at) : local() + i64(&mem[0x920]); }
+    void clock_read(uint32_t a, uint32_t n) {                           // registers that go on by themselves
+        if (overlap(a, n, 0x910, 8)) put64(&mem[0x910], system_time());
+        if (overlap(a, n, 0x990, 8) && (mem[0x981] & 1)) {              // the next SYNC0
+            int64_t t = system_time(), start = i64(&mem[0x990]), step = u32(&mem[0x9A0]);
+            if (step > 0 && t >= start) put64(&mem[0x990], start + ((t - start) / step + 1) * step);
+        }
+    }
+    void clock_write(uint32_t a, const uint8_t *d, uint32_t n) {
+        if (overlap(a, n, 0x900, 4)) {                                  // the arrival times, for the master's delay measurement
+            put64(&mem[0x918], local());
+            put64(&mem[0x900], uint32_t(local()));
+            if (back) put64(&mem[0x904], uint32_t(arrived + back));
+        }
+        if (a <= 0x910 && a + n >= 0x918) {
+            int64_t t = i64(d + (0x910 - a));
+            followed = t != 0; time = t; time_at = arrived;             // 0: the master's reset at start-up
+        }
     }
 
     // --- access to one address range -------------------------------------------------------------------------------
@@ -99,7 +132,8 @@ struct Chip {
             else if (write) fed = now;
         }
     }
-    static bool read_only(uint32_t a) {
+    bool read_only(uint32_t a) const {
+        if (dc && a >= 0x900 && a < 0xA00) return a < 0x920 || (a >= 0x92C && a < 0x930) || (a >= 0x982 && a < 0x990);
         return a < 0x10 || (a >= 0x110 && a < 0x120) || (a >= 0x130 && a < 0x200) || (a >= 0x210 && a < 0x300) || a == 0x440 ||
                (a >= 0x800 && a < 0x800 + 8 * SMS && ((a & 7) == 5 || (a & 7) == 7)) || (a >= 0x900 && a < RAM);
     }
@@ -108,6 +142,7 @@ struct Chip {
         uint8_t before[SMS];
         for (int i = 0; i < SMS; i++) before[i] = sm(i)[6];
         for (uint32_t i = 0; i < n; i++) if (a + i >= RAM || !read_only(a + i)) mem[a + i] = d[i];
+        if (dc && overlap(a, n, 0x900, 0x18)) clock_write(a, d, n);
         if (overlap(a, n, 0x120, 1)) { al_request = true; al_value = u16(&mem[0x120]); }
         if (overlap(a, n, 0x503, 1)) command();
         if (overlap(a, n, 0x800, 8 * SMS)) for (int i = 0; i < SMS; i++) if (overlap(a, n, 0x800 + 8 * i, 8)) changed(i, before[i]);
@@ -132,6 +167,7 @@ struct Chip {
     }
     bool read(uint32_t a, uint8_t *d, uint32_t n, bool merge) {
         if (!allowed(a, n, false)) return false;
+        if (dc && overlap(a, n, 0x900, 0x100)) clock_read(a, n);
         if (merge) for (uint32_t i = 0; i < n; i++) d[i] |= mem[a + i]; else memcpy(d, &mem[a], n);
         done(a, n, false);
         return true;
@@ -207,12 +243,12 @@ class Line {
     std::vector<std::unique_ptr<Chip>> chips;
     uint64_t bad = 0;                                                   // frames that were no valid EtherCAT
 
-    // One frame; n without the checksum. false: not for us, don't send it back.
-    bool frame(uint8_t *f, size_t n, int64_t now) {
+    // One frame; n without the checksum; arrived: at the port (now: the cycle has it). false: not for us, don't send it back.
+    bool frame(uint8_t *f, size_t n, int64_t now, int64_t arrived) {
         if (n < 16 || f[12] != 0x88 || f[13] != 0xA4) return false;
         size_t p = 16, end = 16 + (u16(f + 14) & 0x7FF);
         if (f[15] >> 4 != 1 || end > n) { bad++; return false; }
-        for (auto &c : chips) c->now = now;
+        for (auto &c : chips) { c->now = now; c->arrived = arrived; }
         bool more = true;
         while (more && p + 12 <= end) {
             uint16_t l = u16(f + p + 6); uint32_t len = l & 0x7FF;

@@ -33,14 +33,17 @@ struct Writer {
 namespace line_io {
 
 const uint32_t DEVICES = 200, COPIES = 16;
+const int64_t HOP_NS = 500;                      // from one chip to the next, as on a short cable
 
-// u32 devices; each: EEPROM bytes, u32 copies; each: u8 1 = output, u32 bit in the chip's memory, u32 bit in the image, u32 bits
+// u32 devices; each: EEPROM bytes, u8 1 = with distributed clocks, u32 copies; each: u8 1 = output, u32 bit in the chip's memory, u32 bit in the image, u32 bits
 inline void setup(esc::Line &line, Reader &r, size_t out_bytes, size_t in_bytes) {
     uint32_t n = r.get<uint32_t>(); if (n > DEVICES) throw Failure("too many devices");
     std::vector<std::unique_ptr<esc::Chip>> all;
     for (uint32_t i = 0; i < n; i++) {
         auto c = std::make_unique<esc::Chip>();
-        c->start(r.bytes(), i + 1 < n);
+        esc::Bytes rom = r.bytes();
+        c->start(rom, i + 1 < n, r.get<uint8_t>());
+        c->here = i * HOP_NS; c->back = i + 1 < n ? (2 * (n - 1) - i) * HOP_NS : 0;
         uint32_t m = r.get<uint32_t>(); if (m > COPIES) throw Failure("too many process data ranges");
         for (uint32_t k = 0; k < m; k++) {
             uint8_t out = r.get<uint8_t>(); esc::Copy x;
