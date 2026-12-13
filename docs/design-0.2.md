@@ -654,3 +654,5 @@ socket (an app may not open one; the bundle, in the automation core, may).
   must bring them up again.
 - Checked on the bench 2026-12-13 with the real automation core (x64) and SOEM as master: scan, EEPROM, SDO, Init..Op in
   milliseconds, 4415 cycles in 20 s without a short working counter, outputs watchdog -> SafeOp with code 0x1B, all changes of mode.
+- **X3, 2026-12-13, with the ctrlX EtherCAT master:** one real XCS2 and five simulated I/O devices in Op, 15037 of 15037 frames back
+  in 60 s, frame delay 0.68 ms on average (longest 1.74), task 33 us on average (longest 364 of 1000), values right in both directions.
