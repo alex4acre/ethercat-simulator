@@ -679,6 +679,9 @@ socket (an app may not open one; the bundle, in the automation core, may).
   15178 frames back in 60 s; clock difference 0 throughout, measured delay 0.40 ms; parameters read through the master. MOTION
   Running; the simulated axis enabled and moved +20, +100, -120 mm (1200 mm/min), exact end positions, no invalid telegram; the real
   drive stayed off.
+- **X3, 2026-12-13, same setup, the real axis:** Axis_1 (XCS2, 1001) enabled and moved +1, +9, -10 mm at 10 mm/s: moved 1.0016, 8.9986,
+  -9.9997 mm, end position 0.0002 mm from the start; no jump at power on, no invalid telegram, no task error, all seven devices in Op
+  afterwards, axis off again. Both drives were not enabled at the same time, and nothing was recorded cycle by cycle.
 - **OPEN: the task hung once.** In the first start of 0.10.1 (SERVICE -> OPERATING) tick 2576959 of `ecatsim` began and didn't end
   before the watchdog (100 cycles) cancelled the task; the cancel went through 50 ms after the state switch had finished (4.4 s). Not
   in the statistics of the cycle, lock free afterwards, other tasks normal, all devices still in Init. The two next starts and the
