@@ -107,6 +107,13 @@ struct Chip {
 
     static bool overlap(uint32_t a, uint32_t n, uint32_t b, uint32_t m) { return a < b + m && b < a + n; }
 
+    // ctrlX DRIVE sends its actual values through a one-buffer sync manager (control 0x22), as a mailbox: a real drive fills it
+    // in step with the master, between two frames. The simulated one is not in step, so its buffer always counts as filled.
+    bool process_data(uint32_t at, uint32_t len) const {
+        for (auto *list : {&in, &out}) for (const Copy &x : *list) if (x.ram_bit < (at + len) * 8 && at * 8 < x.ram_bit + x.bits) return true;
+        return false;
+    }
+
     // May the master do this? Outside an active sync manager the memory is free.
     bool allowed(uint32_t a, uint32_t n, bool write) {
         if (!n || a + n > SPACE) return false;
@@ -116,7 +123,7 @@ struct Chip {
             uint32_t at = u16(s), len = u16(s + 2);
             if (!(s[6] & 1) || !len || !overlap(a, n, at, len)) continue;
             if (bool(s[4] & SM_WRITE) != write) return false;
-            if ((s[4] & SM_MODE) == SM_MAILBOX) {
+            if ((s[4] & SM_MODE) == SM_MAILBOX && !process_data(at, len)) {
                 if (bool(s[5] & FULL) == write) return false;           // written while full, or read while empty
             }
         }
@@ -128,7 +135,7 @@ struct Chip {
             uint8_t *s = sm(i);
             uint32_t end = u16(s) + u16(s + 2);
             if (!(s[6] & 1) || a >= end || a + n < end) continue;       // only the last byte counts
-            if ((s[4] & SM_MODE) == SM_MAILBOX) { if (write) s[5] |= FULL; else s[5] &= ~FULL; }
+            if ((s[4] & SM_MODE) == SM_MAILBOX && !process_data(u16(s), u16(s + 2))) { if (write) s[5] |= FULL; else s[5] &= ~FULL; }
             else if (write) fed = now;
         }
     }

@@ -516,6 +516,14 @@ class DriveTest(MasterTest):
         run(200)
         self.assertAlmostEqual(var("input", "AT.Position_Controller_Position_actual_value"), at + 1000, delta=20)
         self.assertEqual(self.w.line.state, [8] * 7)
+        # and what the master gets: every device takes part, the actual values are in the frame
+        _, data, wkc = next(g for g in self.m.cyclic(bytes(out)) if g[0] == 10)
+        self.assertEqual(wkc, 5)                                           # 6 in the ENI, one of them the real drive's
+        image = bytes(self.sim.images["input"])
+        for d in (self.d["Drive2Sim"], self.d["Drive3"]):
+            at, n = d.pd_in[0] // 8, d.pd_in[1] // 8
+            self.assertEqual(data[at - 10:at - 10 + n], image[at:at + n])
+            self.assertTrue(any(image[at:at + n]))
 
 
 class MailboxTest(unittest.TestCase):
