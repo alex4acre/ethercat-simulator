@@ -683,16 +683,20 @@ socket (an app may not open one; the bundle, in the automation core, may).
 - **X3, 2026-12-13, same setup, the real axis:** Axis_1 (XCS2, 1001) enabled and moved +1, +9, -10 mm at 10 mm/s: moved 1.0016, 8.9986,
   -9.9997 mm, end position 0.0002 mm from the start; no jump at power on, no invalid telegram, no task error, all seven devices in Op
   afterwards, axis off again. Both drives were not enabled at the same time, and nothing was recorded cycle by cycle.
-- **OPEN: the task hung once.** In the first start of 0.10.1 (SERVICE -> OPERATING) tick 2576959 of `ecatsim` began and didn't end
-  before the watchdog (100 cycles) cancelled the task; the cancel went through 50 ms after the state switch had finished (4.4 s). Not
-  in the statistics of the cycle, lock free afterwards, other tasks normal, all devices still in Init. The two next starts and the
-  0.10.0 start were normal. Cause unknown. Ruled out on the bench: users holding the shared areas (the 5th user blocks, not the
-  owner). Next: note in memory which step the cycle is in, so that a hang names its place.
-- **20 switches SERVICE -> OPERATING on the X3 (0.10.1, 2026-12-13, axes off): all normal**, no task error, seven devices in Op and
-  MOTION Running after 15.3 to 15.5 s each. Not reproduced, so not solved: the hang came in the first start after installing the snap,
-  and a switch is not that start (the frame counter runs on, so the bundle and its port stay loaded). Next to try: starts after a
-  controller reboot and after a new install.
+- **The "hang" was the watchdog's setting (found 2026-12-13 with 0.10.2 on the X3).** The watchdog of `ecatsim` is set to `DISABLE`:
+  one late cycle and the scheduler doesn't trigger the task any more (manual R911430573, Task watchdog); the limit of 100 never counts.
+  Caught at the 4th of 5 reboots: cycle 7421 began at 22:31:47.421 and ended, error count 1 at .422, "trigger action = disable".
+  The first case (0.10.1, first start after the install) also has "trigger action = disable" in the log, then counted to 101 and
+  cancelled: probably the same, not proven. 20 switches and the starts after 3 other reboots had no late cycle. `CONTINUE` tolerates
+  late cycles and still cancels a task that really hangs, after 100 ms. DISABLE was agreed 2026-12-12: changing it needs the user's go.
+- **After a reboot in Hybrid the line opens too late** (3 of 3 reboots read in the log): the axis profile gives up ("Fieldbus error status
+  for 10000 ms") 1 to 2.5 s before "answering on XF10"; the master stays in Init, MOTION in Configuration. One SERVICE -> OPERATING puts it right.
+  At the 4th reboot the line was in time. Way out: a Waitstate of the scheduler (`scheduler/admin/startup-config/waitstates`), as MOTION
+  and the PLC register at boot.
+- **After installing 0.10.2** the master stayed in Init (the line had no answers for 90 s during the update), also after a switch;
+  the reboot cured it. Seen once. The old app process didn't stop within 30 s and was killed (SIGKILL): not looked into.
+- The bench's emulated core doesn't trip task watchdogs (count stays 0 with a cycle that hangs for ever).
 - **After such a stop** the task stays off, also after Off -> Hybrid, until its error is reset in SERVICE: PUT (type empty)
-  `scheduler/tasks/ecatsim/watchdog/cyclic/error-count/reset`. No restart of the automation core needed. The app doesn't do or say
-  this yet. MOTION's stored errors need `diagnosis/confirm/all-errors` and SERVICE -> OPERATING.
+  `scheduler/tasks/ecatsim/watchdog/cyclic/error-count/reset`. No restart of the automation core needed. Since 0.10.2 the page says it and has
+  a button for it. MOTION's stored errors need `diagnosis/confirm/all-errors` and SERVICE -> OPERATING.
 - MOTION reads P-0-3892 at boot; the simulated drive's .par doesn't have it: one warning (0C1F0000), no effect seen.
