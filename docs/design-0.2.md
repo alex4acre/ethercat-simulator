@@ -548,6 +548,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.7.0 | CoE for I/O devices: generic-io 1.1.0, object dictionary from the ESI, parameter file (§5.2) |
 | 0.8.0 | CoE servo drives: cia402 1.0.0 (§5.3) |
 | 0.9.0 | Modes Simulated, Hybrid (I/O devices), Off (§13) |
+| 0.10.0 | Hybrid: SoE servo drives and devices with distributed clocks (§13) |
 
 ## 12. Open points
 
@@ -641,9 +642,9 @@ socket (an app may not open one; the bundle, in the automation core, may).
 | Part | Where | What |
 |---|---|---|
 | Frames | `native/bundle/port.h` | raw port: receive and send back every tick (1 ms) of the task `ecatsim` |
-| EtherCAT chip | `native/bundle/esc.h` | one `Chip` per simulated device: registers, addressing, FMMUs, sync managers, EEPROM, outputs watchdog, working counters. No distributed clocks (register 0x0008 = 0) |
+| EtherCAT chip | `native/bundle/esc.h` | one `Chip` per simulated device: registers, addressing, FMMUs, sync managers, EEPROM, outputs watchdog, working counters, distributed clocks that follow the line's time (below) |
 | Process data | `native/bundle/line_io.h`, `rt.cpp` | chip memory <-> process image around the module cycle, every N ticks (bus cycle / 1 ms) |
-| States, mailbox | `app/line.py` | the app polls: the master waits seconds for these, so they need no realtime |
+| States, mailbox (CoE, SoE, EoE address) | `app/line.py` | the app polls: the master waits seconds for these, so they need no realtime |
 | EEPROM | `app/sii.py` | made from the ENI |
 
 - **Watchdog:** the callable does nothing until the app has set the task's watchdog and read it back (request 13).
@@ -656,3 +657,17 @@ socket (an app may not open one; the bundle, in the automation core, may).
   milliseconds, 4415 cycles in 20 s without a short working counter, outputs watchdog -> SafeOp with code 0x1B, all changes of mode.
 - **X3, 2026-12-13, with the ctrlX EtherCAT master:** one real XCS2 and five simulated I/O devices in Op, 15037 of 15037 frames back
   in 60 s, frame delay 0.68 ms on average (longest 1.74), task 33 us on average (longest 364 of 1000), values right in both directions.
+
+### Servo drives in Hybrid (0.10.0)
+
+- **Distributed clocks without a clock.** Nothing is latched in the simulated devices, so they need no synchronous hardware
+  clock. Each cycle the master sends the reference clock's time past every device (register 0x0910); the chip takes it and
+  counts on with the arrival time of the frames. It reports a difference of 0 (0x092C), answers the delay measurement
+  (0x0900, 0x0904, 0x0918) with 500 ns per device, and SYNC0 (0x0990) goes on with the time. The ENI stays the one for the
+  real drive. If a simulated drive is the first device with a clock, its own time is the line's.
+- **SoE over the mailbox** (type 5): read and write of every element, long values in parts, the Sercos error codes. The values
+  come from the module (the .par file), the same as in Simulated.
+- **EoE**: the IP address from the ENI is accepted, Ethernet frames are dropped. DRIVE Connect reaches the simulated drives
+  over the loopback addresses and the connection files, as in Simulated.
+- **One-buffer actual values:** ctrlX DRIVE's ENI sets sync manager 3 to 0x22 (one buffer, like a mailbox). A real drive fills it
+  in step with the master. The simulated one isn't in step, so the chip always lets it be read; else the working counter is short.
