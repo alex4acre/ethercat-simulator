@@ -179,6 +179,87 @@ dc.key = ''; dcBusChanged();""")
     b.check(not b.js("return [...document.querySelectorAll('button, input, select')].filter((e) => e.offsetParent && !e.title && !(e.closest('[title]'))).map((e) => e.outerHTML.slice(0, 80))"), "every control has a hover hint (I/O bus)")
     b.js(buttons + ".find((x) => x.textContent === 'Remove').click()")
     b.check(b.until(xi + " && !" + xi + ".textContent.includes('9 objects')", timeout=15), "and removed again")
+    # the mode (0.9.0), against a stand-in for ctrlX's scheduler, axes and installed apps
+    eni = base64.b64encode(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "x3-8dev.xml"), "rb").read()).decode()
+    req = urllib.request.Request(URL + "api/v1/bus", json.dumps({"eni_b64": eni}).encode(), {"Authorization": "Bearer dev", "Content-Type": "application/json"}, method="PUT")
+    json.load(urllib.request.urlopen(req))
+    b.open(URL + "?token=dev")
+    b.js(inject, """
+(() => {
+  const real = window.fetch, c = window.cx = { state: 'OPERATING', master: false, axis: 'STANDSTILL', calls: [], fail: false };
+  const json = (v, status = 200) => new Response(JSON.stringify(v), { status });
+  window.fetch = async (url, o = {}) => {
+    const path = String(url), method = o.method || 'GET';
+    if (path.endsWith('/scheduler/admin/state')) {
+      if (method === 'PUT') { const s = JSON.parse(o.body).value.state; c.calls.push(s); setTimeout(() => { c.state = s; }, 500); }
+      return json({ type: 'object', value: { state: c.state } });
+    }
+    if (path.includes('/nodes/motion/axs?')) return json({ type: 'arstring', value: ['Axis_1'] });
+    if (path.includes('/nodes/motion/axs/')) return json({ type: 'string', value: c.axis });
+    if (path.endsWith('/packages')) return json([{ id: 'snap_rexroth-ethercatmaster', enabled: c.master }]);
+    if (path.endsWith('/tasks')) {
+      if (method === 'POST') {
+        const t = JSON.parse(o.body); c.calls.push(t.action);
+        c.task = { id: 't1', action: t.action, state: 'running' };
+        setTimeout(() => { c.task.state = c.fail ? 'failed' : 'done'; c.task.result = { detail: 'made up' }; if (!c.fail) c.master = t.action === 'enable'; }, 800);
+        return json(c.task, 201);
+      }
+      return json(c.task ? [c.task] : []);
+    }
+    if (path.endsWith('/mode') && method === 'PUT' && !JSON.parse(o.body).check) c.calls.push('mode ' + JSON.parse(o.body).mode);
+    return real(url, o);
+  };
+  ctrlx.read = 0;
+})()""")
+    b.check(b.until("$('mode').textContent.includes('Simulated') && $('mode').textContent.includes('disabled')", timeout=10), "the mode box: simulated, the master app is disabled")
+    dlg = "document.querySelector('dialog.mode-dlg')"
+    opening = "[...document.querySelectorAll('#mode button')].find((x) => x.textContent === 'Change mode').click()"
+    pick = dlg + ".querySelector('input[value=%s]').click()"
+    pressd = "[...document.querySelectorAll('.mode-foot button')].find((x) => x.textContent.startsWith('%s'))"
+    b.js(opening)
+    b.check(b.until(dlg + " && " + dlg + ".open"), "Change mode opens the dialog")
+    b.check(b.js("return " + pressd % "Change" + ".disabled"), "nothing to change yet")
+    b.js(pick % "hybrid")
+    b.check(b.js("return [...document.querySelectorAll('.mode-devices select')].map((x) => x.value + (x.disabled ? '*' : '')).join()") == "real*,real*,real*," + ",".join(["simulated"] * 5), "suggested: drives real, the I/O at the end simulated")
+    steps = "[...document.querySelectorAll('.mode-dlg ol li')].map((x) => x.textContent).join('|')"
+    b.check(b.js("return " + steps) == "Check the choice and that every axis is switched off|ctrlX to SERVICE|Simulator to Hybrid|Enable the EtherCAT Master app|ctrlX back to OPERATING", "the steps to Hybrid are listed")
+    b.check(not b.js("return [...document.querySelectorAll('dialog button, dialog input, dialog select')].filter((e) => e.offsetParent && !e.title && !(e.closest('[title]'))).length"), "every control in the dialog has a hover hint")
+    b.shot("mode-dialog")
+    last = "const x = [...document.querySelectorAll('.mode-devices select')][7]; x.value = '%s'; x.dispatchEvent(new Event('change'))"
+    b.js(last % "real")
+    b.check(b.js("return document.querySelector('.mode-problem').textContent.includes('must be the last ones') && " + pressd % "Change" + ".disabled"), "a real device after a simulated one is refused")
+    b.js(last % "simulated")
+    b.js(pressd % "Change" + ".click()")
+    b.check(b.until("document.querySelector('.mode-problem').textContent.includes('Nothing was changed. switch off first: Axis_1 (STANDSTILL)')", timeout=10) and b.js("return cx.calls.length") == 0, "an axis that is on stops it before anything changes")
+    b.js("cx.axis = 'DISABLED'; cx.fail = true; " + pressd % "Close" + ".click(); ")
+    b.until(dlg + " === null")
+    b.js(opening)
+    b.until(dlg + " !== null")
+    b.js(pick % "hybrid")
+    b.js(pressd % "Change" + ".click()")
+    b.check(b.until("document.querySelector('.mode-problem').textContent.includes('Stopped at step 4 of 5') && document.querySelector('.mode-problem').textContent.includes('ctrlX is in SERVICE')", timeout=20), "a failure says where it stopped and the state of ctrlX")
+    b.shot("mode-failed")
+    b.js("cx.fail = false; " + pressd % "Back to" + ".click()")
+    b.check(b.until(dlg + " === null && cx.state === 'OPERATING'", timeout=10), "Back to OPERATING")
+    b.check(b.until("$('mode-chip').textContent === 'Hybrid' && $('mode').textContent.includes('must run in this mode')", timeout=10), "the box says that the master app has to run")
+    b.js("cx.calls = []; " + opening)
+    b.until(dlg + " !== null")
+    b.js(pressd % "Change" + ".click()")
+    b.check(b.until(dlg + " === null && cx.master", timeout=20) and b.js("return cx.calls.join()") == "SERVICE,mode hybrid,enable,OPERATING", "the second try finishes")
+    b.check(b.until(lines + ".filter((d) => d.textContent.includes('simulated, ')).length === 5 && " + lines + ".filter((d) => d.querySelector('.dev-line').textContent.endsWith('real')).length === 3", timeout=10), "each device says real or simulated")
+    b.check(b.js("return !document.querySelector('#bus .esm') && !document.querySelector('#bus .ui-sec-btns').offsetParent"), "no state buttons and no ENI upload in Hybrid")
+    b.js("window.scrollTo(0, 0)")
+    b.shot("mode-hybrid")
+    for mode, calls in (("off", "SERVICE,mode off,OPERATING"), ("simulated", "SERVICE,disable,mode simulated,OPERATING")):
+        b.js("cx.calls = []; " + opening)
+        b.until(dlg + " !== null")
+        b.js(pick % mode)
+        b.shot("mode-to-" + mode)
+        b.js(pressd % "Change" + ".click()")
+        b.check(b.until(dlg + " === null && document.body.dataset.mode === '" + mode + "'", timeout=20) and b.js("return cx.calls.join()") == calls, f"to {mode}: {calls}")
+        b.js("window.scrollTo(0, 0)")
+        b.shot("mode-" + mode)
+    b.check(b.js("return !!document.querySelector('#bus .esm')"), "simulated again: the state buttons are back")
 finally:
     b.close()
     code = b.finish()

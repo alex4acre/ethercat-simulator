@@ -22,6 +22,7 @@ active configuration's load/save hooks: app/framework/web.py).
   PUT    /devices/<name>/ethercat-state   the same for one device (not above the master's)      (rw)
   GET    /mode                  simulated | hybrid | off, the port, the devices that can be simulated in hybrid mode
   PUT    /mode                  {"mode", "port", "simulated": [device names]}; only while ctrlX is in SERVICE   (rw.modules)
+                                + "check": true = only say whether the choice is possible, in any state
   PUT    /modules               body = a .ecsm module file                                 (rw.modules)
   DELETE /modules/<name>        remove an uploaded module                                  (rw.modules)
   PATCH  /devices/<name>        {"module": name|""|null} (rw.modules), {"settings": {...}} (rw)
@@ -142,7 +143,7 @@ class RequestHandler(ApiHandler):
     def put_mode(self):
         self.need("modules")
         d = self.read_json()
-        self.send_json(200, core.set_mode(d.get("mode"), d.get("port"), d.get("simulated")))
+        self.send_json(200, core.set_mode(d.get("mode"), d.get("port"), d.get("simulated"), bool(d.get("check"))))
 
     def put_module(self):
         self.need("modules")

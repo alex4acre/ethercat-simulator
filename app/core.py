@@ -373,8 +373,9 @@ class Core:
                 "devices": [{"name": d.name, "position": d.position, "address": d.phys_addr, "simulated": d.name in chosen, "why_not": line.why_not(d)}
                             for d in (bus.devices if bus else [])]}
 
-    def set_mode(self, mode: str, port: str = None, simulated: list = None) -> dict:
-        """Only while ctrlX is in SERVICE: the scheduler task comes, goes or gets another cycle time."""
+    def set_mode(self, mode: str, port: str = None, simulated: list = None, check: bool = False) -> dict:
+        """Only while ctrlX is in SERVICE: the scheduler task comes, goes or gets another cycle time.
+        check: only say whether this choice is possible (ValueError: why not), in any state of ctrlX."""
         if mode not in MODES:
             raise ValueError('mode must be "simulated", "hybrid" or "off"')
         names = self.simulated_names() if simulated is None else simulated
@@ -386,6 +387,10 @@ class Core:
             problem = line.check(bus, names) if bus else "the EtherCAT master has no configuration (ENI) yet: download one with I/O Engineering or I/O Configurator"
             if problem:
                 raise ValueError(problem)
+            if self._served_on and not rtbundle.rt:
+                raise ValueError(f"the hybrid mode needs the realtime bundle: {rtbundle.error}")
+        if check:
+            return self.mode_state()
         try:
             state = self.bus.read("scheduler/admin/state")["state"]
         except Exception:

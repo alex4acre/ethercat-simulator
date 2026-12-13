@@ -25,3 +25,25 @@ h4 { margin: 12px 0 4px; }
 .data-file > div + div { margin-top: 6px; }
 .btn-row { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
 .module-log { white-space: pre-wrap; }
+/* the mode: what makes no sense in it is hidden (the state buttons are left out by app.js) */
+[data-mode=off] :is(#bus, #driveconnect, #status, #summary, #images, #modules), [data-mode=hybrid] :is(#driveconnect, #bus .ui-sec-btns) { display: none; }
+dialog.mode-dlg { width: min(860px, 94vw); max-height: 92vh; padding: 0; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+dialog.mode-dlg::backdrop { background: rgba(0, 0, 0, .4); }
+.mode-dlg > * { padding: 12px 18px; }
+.mode-dlg h2 { margin: 0; border-bottom: 1px solid var(--line); font-weight: 400; font-size: 18px; }
+.mode-choice { display: grid; grid-template-columns: 20px 7em 1fr; gap: 4px 10px; align-items: baseline; padding: 8px 0; cursor: pointer; }
+.mode-choice input { height: auto; margin: 0; }
+.mode-choice b { font-weight: 600; }
+.mode-choice + .mode-choice { border-top: 1px solid var(--line); }
+.mode-dlg .ui-settings td.ui-setting { width: 30%; }
+.mode-dlg .mode-devices td:nth-child(4) { width: 11em; }
+.mode-dlg .mode-devices select { width: 10em; }
+.mode-dlg ol { margin: 4px 0 0; padding-left: 22px; }
+.mode-dlg li { padding: 2px 0; }
+.mode-dlg li.done { color: var(--ok); }
+.mode-dlg li.done::after { content: " ✓"; }
+.mode-dlg li.now { font-weight: 600; }
+.mode-dlg li.failed { color: var(--err); font-weight: 600; }
+.mode-dlg .mode-foot { display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--line); position: sticky; bottom: 0; background: var(--card); }
+.mode-foot .ui-btn { width: 12em; flex: none; }
+.mode-dlg .mode-problem { color: var(--err); margin: 0 auto 0 0; align-self: center; }

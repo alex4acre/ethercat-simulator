@@ -64,7 +64,8 @@ function drawStatus(s) {
 
 const RESTART = "The simulated bus restarts: MOTION and the PLC see the EtherCAT master go away for a moment.";
 const busHost = h("div"), devicesHost = h("div", { class: "devices" }), modulesHost = h("div");
-let busData = null;
+let busData = null, modeData = null;                // GET /bus and GET /mode
+const simulatedMode = () => !modeData || modeData.mode === "simulated";
 const deviceBoxes = new Map();                 // device name -> {box, line (the closed line's cells), body}
 const OPEN_KEY = "ecat-sim.devices.open";      // the open boxes, kept for the next visit
 const openDevices = new Set((() => { try { return JSON.parse(localStorage.getItem(OPEN_KEY)) || []; } catch (e) { return []; } })());
@@ -166,7 +167,7 @@ function dataNote(dev, spec) {
 const moduleOf = (dev) => (busData.modules.modules || []).find((m) => dev.module.startsWith(m.name + " "));
 const hex = (n) => n === undefined || n === null ? "" : "0x" + Number(n).toString(16).toUpperCase().padStart(8, "0");
 const STATUS_HINT = {
-  running: "The module simulates the device", failed: "The module stopped: see the reason; the device's inputs keep their last values",
+  running: "The module simulates the device", real: "The real device on the cable: the simulator has nothing to do with it", failed: "The module stopped: see the reason; the device's inputs keep their last values",
   "no module": "No module simulates this device: the master answers for it, its process data stays as it is, mailbox calls are not supported",
   "not started": "The module was not started",
 };
@@ -187,7 +188,7 @@ const ESM = [["init", 1, "Init", "no mailbox, no process data: the drives answer
   ["preop", 2, "PreOp", "parameters work, no process data"],
   ["safeop", 4, "SafeOp", "parameters and inputs work, the drives ignore the outputs"],
   ["op", 8, "Op", "everything works"]];
-const esmName = (al) => (ESM.find((e) => e[1] === al) || ["", 0, al === 3 ? "Bootstrap" : "?"])[2];
+const esmName = (al) => (ESM.find((e) => e[1] === al) || ["", 0, al === 3 ? "Bootstrap" : "unknown"])[2];
 const LEAVE_OP = "MOTION and the PLC lose the drives: an axis that is switched on goes into an error.";
 
 function stateButtons(current, set, max = 8) {
@@ -215,10 +216,11 @@ async function deviceEsm(dev, key, label, al) {
 function drawBus() {
   const b = busData.bus, m = busData.modules;
   const configured = !b.source.startsWith("built-in");
-  const master = (ESM.find((e) => e[0] === b.state) || ["", 3])[1];
+  const own = simulatedMode(), master = (ESM.find((e) => e[0] === b.state) || ["", own ? 3 : 0])[1];
   const rows = [
-    ["EtherCAT state", stateButtons(master, masterState), `${esmName(master)}: ${(ESM.find((e) => e[1] === master) || [0, 0, 0, "firmware download state"])[3]}`],
-    ["Bus", b.source, configured ? "Download a new ENI from I/O Engineering (as to the real master) or upload one here"
+    ["EtherCAT state", own ? stateButtons(master, masterState) : esmName(master), own ? `${esmName(master)}: ${(ESM.find((e) => e[1] === master) || [0, 0, 0, "firmware download state"])[3]}`
+      : "Of the real EtherCAT master, which sets it"],
+    ["Bus", b.source, !own ? "Download a new ENI to the EtherCAT master, with every device in it, real and simulated" : configured ? "Download a new ENI from I/O Engineering (as to the real master) or upload one here"
       : "The bus built into the app; 'Configured bus' simulates the ENI of the active configuration"],
     ["Cycle time", b.cycle_us ? `${b.cycle_us} µs` : "–", "From the ENI's ini (CycleTimeUs)"],
     ["Process image", b.input_bytes !== undefined ? `inputs ${b.input_bytes} bytes, outputs ${b.output_bytes} bytes` : "–", "realtime_data/input and output, laid out like the real master"],
@@ -247,12 +249,15 @@ function drawDevices(devices, master) {
       deviceBoxes.set(dev.name, d);
     }
     if (devicesHost.children[i] !== d.box) devicesHost.insertBefore(d.box, devicesHost.children[i] || null);
+    const real = dev.status === "real";
     d.line.replaceChildren(
       h("span", { title: "Position on the bus" }, String(dev.position)),
       h("span", { class: "dev-name", title: "Device name in the ENI" }, dev.name),
-      h("span", { title: "The module simulating the device" }, dev.module || "–"),
-      h("span", { class: dev.al < master ? "bad" : null, title: "EtherCAT state: " + (dev.al < master ? "below the master's state" : "follows the master") }, esmName(dev.al)),
-      h("span", { class: dev.status === "failed" ? "bad" : null, title: dev.error || STATUS_HINT[dev.status] || "" }, dev.status + (dev.error ? ": " + dev.error : "")));
+      h("span", { title: real ? "" : "The module simulating the device" }, real ? "–" : dev.module || "–"),
+      real ? h("span", { title: "The state of a real device is shown by the EtherCAT master" }, "–")
+        : h("span", { class: dev.al < master ? "bad" : null, title: "EtherCAT state: " + (dev.al < master ? "below the master's state" : "follows the master") }, esmName(dev.al)),
+      h("span", { class: dev.status === "failed" ? "bad" : null, title: dev.error || STATUS_HINT[dev.status] || "" },
+        (simulatedMode() || real ? "" : "simulated, ") + dev.status + (dev.error ? ": " + dev.error : "")));
     if (d.box.open) drawDevice(dev.name);
   });
   if (!devices.length) devicesHost.replaceChildren(h("p", { class: "hint" }, "No devices in the ENI"));
@@ -262,6 +267,14 @@ function drawDevices(devices, master) {
 async function drawDevice(name) {
   const d = deviceBoxes.get(name), dev = busData && (busData.modules.devices || []).find((x) => x.name === name);
   if (!d || !dev || UI.busy(d.body)) return;
+  if (dev.status === "real") {
+    d.body.replaceChildren(UI.settings([
+      ["Device", "real", "On the cable between the EtherCAT master and this simulator's port. Make it simulated under Mode"],
+      ["EtherCAT address", String(dev.address), "From the ENI"],
+      ["Vendor / product", `${hex(dev.identity.vendorId)} / ${hex(dev.identity.productCode)}`, "Identity in the ENI"],
+      ["Mailbox", dev.protocols.join(", ") || "none", "Mailbox protocols in the ENI"]]));
+    return;
+  }
   const mod = dev.module ? moduleOf(dev) : null;
   const parts = [];
   const settings = (mod ? mod.settings : []).map((s) => {
@@ -283,7 +296,8 @@ async function drawDevice(name) {
     dataNote(dev, spec), null, "data." + spec.key]);
   const masterAl = (ESM.find((e) => e[0] === busData.bus.state) || ["", 3])[1];
   parts.push(UI.settings([
-    ["EtherCAT state", stateButtons(dev.al, (key, label, al) => deviceEsm(dev, key, label, al), masterAl), "This device only, never above the master's state; the master's next state change takes it along again"],
+    simulatedMode() ? ["EtherCAT state", stateButtons(dev.al, (key, label, al) => deviceEsm(dev, key, label, al), masterAl), "This device only, never above the master's state; the master's next state change takes it along again"]
+      : ["EtherCAT state", esmName(dev.al), "The real EtherCAT master sets it"],
     ["Module", moduleChoice(dev), (dev.module ? dev.module + ", " : "") + (dev.error || STATUS_HINT[dev.status] || dev.status)],
     ["EtherCAT address", String(dev.address), "From the ENI"],
     ["Vendor / product", `${hex(dev.identity.vendorId)} / ${hex(dev.identity.productCode)}`, "Identity in the ENI"],
@@ -329,7 +343,9 @@ function drawModules() {
 }
 
 async function loadBus() {
-  busData = await api("GET", "/bus");
+  [busData, modeData] = await Promise.all([api("GET", "/bus"), api("GET", "/mode")]);
+  document.body.dataset.mode = modeData.mode;
+  if (window.modeChanged) modeChanged();          // mode.js (loaded after this file)
   drawBus();
   if (window.dcBusChanged) dcBusChanged();        // driveconnect.js (loaded after this file)
 }

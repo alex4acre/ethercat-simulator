@@ -547,6 +547,7 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.6.1 | 0.6.0 also served the recorded `map` and `info` nodes of the areas, so MOTION got the wrong map with any bus other than the recorded one |
 | 0.7.0 | CoE for I/O devices: generic-io 1.1.0, object dictionary from the ESI, parameter file (§5.2) |
 | 0.8.0 | CoE servo drives: cia402 1.0.0 (§5.3) |
+| 0.9.0 | Modes Simulated, Hybrid (I/O devices), Off (§13) |
 
 ## 12. Open points
 
@@ -631,3 +632,25 @@ modules in separate processes with restricted rights, with less isolation. This 
 4. **The master version.** The recorded types and metadata are from the master on .22. A newer master version may
    change them; the app would then need a new recording.
 5. **The baseline:** the module interface is app-specific. Nothing here changes ctrlx-baseline.
+
+## 13. Hybrid mode (0.9.0)
+
+The real master (XF50) -> real devices -> cable -> second port (XF10). The realtime bundle answers there through a raw
+socket (an app may not open one; the bundle, in the automation core, may).
+
+| Part | Where | What |
+|---|---|---|
+| Frames | `native/bundle/port.h` | raw port: receive and send back every tick (1 ms) of the task `ecatsim` |
+| EtherCAT chip | `native/bundle/esc.h` | one `Chip` per simulated device: registers, addressing, FMMUs, sync managers, EEPROM, outputs watchdog, working counters. No distributed clocks (register 0x0008 = 0) |
+| Process data | `native/bundle/line_io.h`, `rt.cpp` | chip memory <-> process image around the module cycle, every N ticks (bus cycle / 1 ms) |
+| States, mailbox | `app/line.py` | the app polls: the master waits seconds for these, so they need no realtime |
+| EEPROM | `app/sii.py` | made from the ENI |
+
+- **Watchdog:** the callable does nothing until the app has set the task's watchdog and read it back (request 13).
+- **Cycle time** of the task is only written in SERVICE: written in OPERATING, the scheduler's watchdog stops the task (X3,
+  2026-12-13). That is one reason why the mode can only change in SERVICE.
+- Off takes the callable away; the scheduler keeps the empty task until the automation core starts again.
+- After a restart of the simulated devices (new module, data file) they are in Init, like devices after a power cycle: the master
+  must bring them up again.
+- Checked on the bench 2026-12-13 with the real automation core (x64) and SOEM as master: scan, EEPROM, SDO, Init..Op in
+  milliseconds, 4415 cycles in 20 s without a short working counter, outputs watchdog -> SafeOp with code 0x1B, all changes of mode.

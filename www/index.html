@@ -11,11 +11,13 @@
 <body>
   <header>
     <h1>EtherCAT Simulator</h1>
+    <span id="mode-chip" class="chip" title="Who answers for the EtherCAT devices; change it under Mode">...</span>
     <span id="conn" class="chip" title="Connection of the app to the ctrlX Data Layer">...</span>
   </header>
   <div id="banner" class="banner" hidden></div>
 
   <main>
+    <div id="mode"></div>
     <div id="bus"></div>
     <div id="driveconnect"></div>
     <div id="modules"></div>
@@ -28,5 +30,6 @@
   <script src="framework/ui.js"></script>
   <script src="app.js"></script>
   <script src="driveconnect.js"></script>
+  <script src="mode.js"></script>
 </body>
 </html>

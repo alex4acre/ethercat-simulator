@@ -54,6 +54,14 @@ device (in its box); the same through the Data Layer with `admin/fieldbus_status
 master, not higher. SafeOp: inputs work, the drives ignore the outputs. Below SafeOp: no process data. Init: no mailbox,
 so no SoE/CoE and no DRIVE Connect. soe-servo 1.2.0 also shows the limits of bit values and lists.
 
+**0.9.0: three modes (box "Mode" on the page).** *Simulated*: the simulator takes over EtherCAT as before; the EtherCAT Master
+app must be disabled. *Hybrid*: the real EtherCAT master runs the line; its first devices are real, the last ones are
+simulated and answer on a second network port (X3: cable from the last real device into XF10). *Off*: no EtherCAT, no scheduler
+callable, port closed. "Change mode" does it all with the user's ctrlX login: checks that the axes are off, SERVICE, mode,
+EtherCAT Master app enabled or disabled, back to the state before. A new installation starts in Off; one from before 0.9.0 stays
+Simulated. Limits of Hybrid: no servo drives and no devices with distributed clocks yet, the simulated devices must be the last
+ones, and the ENI in the EtherCAT master must hold all devices, real and simulated. Design: docs/design-0.2.md §13.
+
 **0.8.0: CoE servo drives (CiA 402), e.g. Elmo.** New module `cia402`, picked for every device with a control word 0x6040 in its
 process data, with all its axes. Upload the drive's ESI in its box; values the ESI leaves empty (encoder resolution, rated torque,
 supported modes, ...) are filled in, marked `"assumed"` in the parameter file and can be edited there. MOTION enables, moves, homes
