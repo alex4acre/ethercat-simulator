@@ -1,12 +1,15 @@
 {
   "name": "generic-io",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "abi": 1,
   "title": "Digital and analog I/O (any channels in the ENI)",
   "matches": [{"vendorId": 36}],
-  "mailbox": [],
+  "mailbox": ["CoE"],
   "cycle_steps": 100000,
-  "data": [],
+  "data": [
+    {"key": "coe", "title": "Object dictionary (CoE)", "types": [".xml", ".json"], "kind": "coe", "per": "device", "required": false,
+     "note": "The device's ESI file (.xml), or a parameter file (.json) downloaded here and edited. Without it the device has no CoE; its I/O works the same."}
+  ],
   "settings": [
     {"key": "supply", "title": "Periphery supply present", "type": "bool", "default": true,
      "note": "Off: the device reports no periphery voltage (Periphery_voltage_ok, UP voltage 0, undervoltage). Its channels go on working."},

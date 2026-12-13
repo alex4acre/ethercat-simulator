@@ -42,6 +42,52 @@ def check(cond, text):
         failures.append(text)
 
 
+def check_coe(core, bus):
+    """CoE of an I/O device through the Data Layer, as io-config asks for it (tests/test_coe.py has the details)."""
+    from tests.test_coe import entry, esi
+    coe, name = MASTER + "device_access/coe/", "XB_EC_12"
+    dev = next(d for d in core.sim.master.bus.devices if d.name == name)
+    addr = {"addressType": "autoincrement", "address": -dev.position & 0xFFFF}
+    try:
+        bus.read_args(coe + "object_dictionary_list", {"request": dict(addr, listType="all", maxElements=4096)})
+        check(False, "no CoE without an object dictionary")
+    except BusError as e:
+        check(True, f"no CoE without an object dictionary: {e}")
+    info = core.put_device_data(name, "coe", "xb.xml", esi(dev.identity["productCode"], dev.identity["revisionNumber"]))
+    check(info["status"] == "running" and not info["data_errors"], f"ESI in use: {info['data_info']}")
+    for _ in range(60):
+        if core.dl is not None and core.dl.status["areas"].get("input"):
+            break
+        time.sleep(0.1)
+    time.sleep(1.0)
+    r = bus.read_args(coe + "object_dictionary_list", {"request": dict(addr, listType="all", maxElements=4096)})["response"]["indices"]
+    check(len(r) == 9 and r[0] == 0x1000, f"object list: {[hex(i) for i in r]}")
+    r = bus.read_args(coe + "object_dictionary_list", {"request": dict(addr, listType="length", maxElements=4096)})["response"]["indices"]
+    check(r == [9, 0, 1, 0, 1], f"list lengths {r}")
+    r = bus.read_args(coe + "object_description", {"request": dict(addr, objectIndex=0x8000, maxLength=512)})["response"]["data"]
+    check(bytes(r[6:]) == b"Settings", f"object description {bytes(r)}")
+    r = bus.read_args(coe + "entry_description", {"request": dict(addr, objectIndex=0x2000, subIndex=2, valueInfo=0, maxLength=512)})["response"]["data"]
+    check(bytes(r) == bytes([0, 0x20, 2, 0, 3, 0, 16, 0, 0x3F, 0]) + b"Offset", f"entry description {bytes(r)}")
+    sdo = lambda **k: dict(addr, objectIndex=0x2000, subIndex=2, flags="noFlags", **k)
+    bus.write_json(coe + "sdo", {"request": sdo(data=[0x39, 0x30], maxLength=2)})
+    r = bus.read_args(coe + "sdo", {"request": sdo(maxLength=1024)})["response"]["data"]
+    check(r == [0x39, 0x30], f"SDO written and read back: {r}")
+    r = bus.read_args(coe + "sdo", {"request": dict(sdo(maxLength=1024), subIndex=0, flags="completeAccess")})["response"]["data"]
+    check(len(r) == 22 and r[6:8] == [0x39, 0x30], f"complete access: {bytes(r).hex(' ')}")
+    for what, req in (("a missing subindex", dict(sdo(maxLength=1024), subIndex=99)), ("a missing object", dict(sdo(maxLength=1024), objectIndex=0x9999))):
+        try:
+            bus.read_args(coe + "sdo", {"request": req})
+            check(False, f"{what} is refused")
+        except BusError as e:
+            check(True, f"{what} is refused: {e}")
+    try:
+        bus.write_json(coe + "sdo", {"request": dict(sdo(data=[0] * 4, maxLength=4), objectIndex=0x1000, subIndex=0)})
+        check(False, "a read-only object can't be written")
+    except BusError as e:
+        check(True, f"a read-only object can't be written: {e}")
+    check(entry(json.loads(core.get_device_data(name, "coe")[1]), 0x2000, 2)["value"] == -2, "the parameter file keeps its own value")
+
+
 def open_user(system, address):
     """A memory user (as MOTION or the PLC would open the area): returns (lib, user handle)."""
     import ctrlxdatalayer.clib
@@ -403,6 +449,7 @@ def main():
               f"bus rebuilt from the download: {len(core.sim.master.bus.devices)} devices, areas {core.dl.status['areas']}")
         check(bus.read(state).get("response", {}).get("currentState") == "op", "master back in op")
         check_machine(core, system, bus)
+        check_coe(core, bus)
         st = core.dl.status
         rep = core.report()
         check(rep["accesses"] and "motion/state/opstate" in rep["motion_snapshot"] and os.path.exists(rep["saved_as"]),

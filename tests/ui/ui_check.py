@@ -158,7 +158,27 @@ dc.key = ''; dcBusChanged();""")
     b.until(row + " !== undefined", timeout=10)
     b.js("(" + to + ").scrollIntoView()")
     b.shot("machine")
+    # CoE: the ESI of a device, its parameter file (0.7.0)
+    xi = lines + ".find((d) => d.textContent.includes('XI522001'))"
+    b.js("const d = " + xi + "; if (!d.open) d.querySelector('summary').click()")
+    b.check(b.until(xi + ".textContent.includes('Object dictionary (CoE)') && " + xi + ".textContent.includes('none')", timeout=10), "an I/O device can have an object dictionary; none at first")
+    b.check(not b.js("return " + lines + "[0].textContent.includes('Object dictionary')"), "a drive without CoE has no such setting")
+    from tests.test_coe import esi
+    buttons = "[..." + xi + ".querySelectorAll('button')]"
+    inject = "const e = document.createElement('script'); e.textContent = arguments[0]; document.head.appendChild(e)"
+    b.js(inject, "window.confirm = () => true; HTMLInputElement.prototype.click = function () { const t = new DataTransfer(); t.items.add(new File(["
+         + json.dumps(esi().decode()) + "], 'XI522001.xml')); this.files = t.files; this.dispatchEvent(new Event('change')); };")
+    b.js(buttons + ".find((x) => x.textContent === 'Upload').click()")
+    b.check(b.until(xi + " && " + xi + ".textContent.includes('9 objects from XI522001.xml')", timeout=15), "ESI uploaded: 9 objects")
+    b.check(b.until(xi + ".textContent.replace(/\\s/g, '').includes('coe_objects9')", timeout=10), "the module has them")
+    b.js(xi + ".scrollIntoView()")
+    b.shot("coe")
+    b.js(inject, "window.saved = null; URL.createObjectURL = (x) => { x.text().then((t) => { window.saved = t; }); return 'blob:x'; }; HTMLAnchorElement.prototype.click = () => {}")
+    b.js(buttons + ".find((x) => x.textContent === 'Download').click()")
+    b.check(b.until("window.saved && JSON.parse(window.saved).format === 'ecat-sim-coe/1'", timeout=10), "the parameter file downloaded")
     b.check(not b.js("return [...document.querySelectorAll('button, input, select')].filter((e) => e.offsetParent && !e.title && !(e.closest('[title]'))).map((e) => e.outerHTML.slice(0, 80))"), "every control has a hover hint (I/O bus)")
+    b.js(buttons + ".find((x) => x.textContent === 'Remove').click()")
+    b.check(b.until(xi + " && !" + xi + ".textContent.includes('9 objects')", timeout=15), "and removed again")
 finally:
     b.close()
     code = b.finish()

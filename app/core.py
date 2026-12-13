@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 
-from app import rtbundle
+from app import coe, rtbundle
 from app.framework.appdata import JsonFile
 from app.recording import Recording
 from app.sim import Sim
@@ -386,19 +386,53 @@ class Core:
             self.restart(f"{name}: module {entry.get('module', 'automatic')!r}")
         return next(r.info() for r in self.sim.devices.runs if r.device.name == name)
 
-    def put_device_data(self, name: str, key: str, filename: str, data: bytes) -> dict:
+    def _data_run(self, name: str, key: str):
+        """(device run, the module's data entry) for a device's data file."""
         devs = self.sim.devices
         run = next((r for r in devs.runs if r.device.name == name), None) if devs else None
         if run is None or not run.pkg:
             raise KeyError(f"no device {name!r} with a module")
-        spec = next((d for d in run.pkg.manifest.get("data") or [] if d["key"] == key), None)
-        if spec is None:
+        if not run.data_spec(key):
             raise KeyError(f"module {run.pkg.name} has no data {key!r}")
+        return run, run.data_spec(key)
+
+    def get_device_data(self, name: str, key: str):
+        """(file name, bytes) of the data file a device uses, to download it."""
+        run, _ = self._data_run(name, key)
+        path = run.data_files.get(key)
+        if not path:
+            raise KeyError(f"{name} has no {key} file")
+        with open(path, "rb") as f:
+            return f"{name}-{os.path.basename(path)}", f.read()
+
+    def delete_device_data(self, name: str, key: str) -> dict:
+        """Remove an uploaded data file of a device; a built-in one is used again."""
+        run, spec = self._data_run(name, key)
+        path = run.data_files.get(key, "")
+        folder = os.path.join(self.data_dir, "devices", name)
+        if os.path.dirname(path) != folder:
+            raise KeyError(f"{name} has no uploaded {key} file")
+        os.remove(path)
+        self.restart(f"{name}: {key} file removed")
+        return next(r.info() for r in self.sim.devices.runs if r.device.name == name)
+
+    def put_device_data(self, name: str, key: str, filename: str, data: bytes) -> dict:
+        run, spec = self._data_run(name, key)
         ext = os.path.splitext(filename)[1].lower()
         if spec.get("types") and ext not in [t.lower() for t in spec["types"]]:
             raise ValueError(f"{spec.get('title', key)}: a {', '.join(spec['types'])} file is expected")
         if "/" in name or name.startswith("."):
             raise ValueError("bad device name")
+        if spec.get("kind") == "coe":              # an ESI becomes the device's parameter file; that is what is kept
+            d = run.device
+            if "CoE" not in d.protocols:
+                raise ValueError(f"{name} has no CoE: its mailbox protocols in the ENI are {', '.join(d.protocols) or 'none'}")
+            if ext == ".xml":
+                params = coe.from_esi(data, d.identity, filename)
+                coe.add_startup(params, coe.startup(d.coe_init))
+                data = coe.dump(params)
+            coe.load(data, d.identity)
+            ext = ".json"
         folder = os.path.join(self.data_dir, "devices", name)
         os.makedirs(folder, exist_ok=True)
         for old in os.listdir(folder):

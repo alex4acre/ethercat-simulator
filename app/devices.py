@@ -20,7 +20,7 @@ import glob
 import json
 import os
 
-from app import devnet, machine, rtbundle, wasmhost
+from app import coe, devnet, machine, rtbundle, wasmhost
 
 STATES = {"INIT": 1, "PREOP": 2, "SAFEOP": 4, "OP": 8}
 UP = [1, 2, 4, 8]
@@ -41,7 +41,9 @@ class DeviceRun:
         self.pkg = None
         self.inst = None
         self.settings = {}
+        self._data_info = {}
         self.data_files = {}          # key -> path
+        self.data_errors = {}         # key -> why an optional data file is not used
         self.status = "no module"     # "running" | "failed" | "no module" | "not started"
         self.error = ""
         self.log = []                 # the module's log lines (last 200)
@@ -53,8 +55,25 @@ class DeviceRun:
         return {"position": d.position, "address": d.phys_addr, "name": d.name, "identity": d.identity,
                 "protocols": d.protocols, "module": f"{self.pkg.name} {self.pkg.version}" if self.pkg else "",
                 "status": self.status, "error": self.error, "al": self.al, "settings": self.settings,
-                "data": {k: os.path.basename(p) for k, p in self.data_files.items()}, "net": [p.info() for p in self.net],
+                "data": {k: os.path.basename(p) for k, p in self.data_files.items()},
+                "data_info": {k: self.data_info(k) for k in self.data_files}, "data_errors": self.data_errors, "net": [p.info() for p in self.net],
                 "log": self.log[-20:]}
+
+    def data_spec(self, key) -> dict:
+        return next((s for s in (self.pkg.manifest.get("data") or [] if self.pkg else []) if s["key"] == key), None) or {}
+
+    def data_info(self, key) -> dict:
+        """Where a parameter file comes from (kind "coe"), read once."""
+        if self.data_spec(key).get("kind") != "coe":
+            return {}
+        if key not in self._data_info:
+            try:
+                with open(self.data_files[key], "rb") as f:
+                    d = json.load(f)
+                self._data_info[key] = {"source": str(d.get("source", "")), "note": str(d.get("note", "")), "objects": len(d["objects"])}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                self._data_info[key] = {}
+        return self._data_info[key]
 
 
 class DeviceSet:
@@ -163,6 +182,17 @@ class DeviceSet:
         start_bit, bits = pd
         return start_bit // 8, (start_bit % 8 + bits + 7) // 8, start_bit - start_bit % 8
 
+    def _coe_pdo(self, d) -> list:
+        """The objects in the device's process data: [index, subindex, bits, 0 outputs / 1 inputs, bit offset in the slice]."""
+        out = []
+        for side, (direction, pd) in enumerate((("Rx", d.pd_out), ("Tx", d.pd_in))):
+            at = pd[0] % 8 if pd else 0
+            for e in [e for p in d.pdos if p.direction == direction for e in p.entries]:
+                if e.index and pd:
+                    out.append([e.index, e.sub, e.bitlen, side, at])
+                at += e.bitlen
+        return out
+
     def init_config(self, run) -> dict:
         d = run.device
         out_off, out_len, out_bit0 = self._slice(d, "out")
@@ -171,11 +201,22 @@ class DeviceSet:
         def rel(direction, bit0):
             return [{"name": v.name, "bitoffset": v.bitoffs - bit0, "bitsize": v.bitsize, "type": v.type}
                     for v in self.bus.device_vars(d, direction)]
-        data = {}
+        data, extra = {}, {}
         for key, path in run.data_files.items():
             with open(path, "rb") as f:
-                data[key] = base64.b64encode(f.read()).decode()
-        return {"name": d.name, "position": d.position, "address": d.phys_addr, "identity": d.identity,
+                raw = f.read()
+            if run.data_spec(key).get("kind") == "coe":
+                try:
+                    if "CoE" not in d.protocols:
+                        raise coe.CoeError("the ENI gives this device no CoE")
+                    raw = json.dumps(coe.compact(coe.load(raw, d.identity)), separators=(",", ":")).encode()
+                except coe.CoeError as e:              # the device works without it (it has no CoE then)
+                    run.data_errors[key] = str(e)
+                    self.log(f"{d.name}: {os.path.basename(path)} not used: {e}")
+                    continue
+                extra = {"coe_startup": [[t, i, s, c, b.hex()] for t, i, s, c, b in coe.startup(d.coe_init)], "coe_pdo": self._coe_pdo(d)}
+            data[key] = base64.b64encode(raw).decode()
+        return {**extra, "name": d.name, "position": d.position, "address": d.phys_addr, "identity": d.identity,
                 "protocols": d.protocols, "outputs": rel("out", out_bit0), "inputs": rel("in", in_bit0),
                 "settings": run.settings, "data": data, "cycle_us": self.bus.cycle_us,
                 "ip": devnet.device_ip(d.position) if run.pkg.ports else ""}
@@ -262,15 +303,18 @@ class DeviceSet:
             for p in run.net:
                 p.drop()
 
-    def mailbox(self, pos: int, protocol: str, op: str, request: dict):
+    def mailbox(self, pos: int, protocol: str, op: str, request: dict, node: str = ""):
         """The module's answer, or None when no running module handles this protocol for the device."""
         r = self.run_at(pos)
         if not r or not r.pkg or protocol not in (r.pkg.manifest.get("mailbox") or []):
             return None
+        coe_key = next((s["key"] for s in r.pkg.manifest.get("data") or [] if s.get("kind") == "coe"), None) if protocol == "CoE" else None
+        if coe_key and (coe_key not in r.data_files or coe_key in r.data_errors):
+            return None                                       # no object dictionary for this device
         if r.status != "running":
             return {"error": f"Ecat: device not running ({r.error or r.status})"}
         try:
-            return r.inst.mailbox({"protocol": protocol, "op": op, "request": request})
+            return r.inst.mailbox({"protocol": protocol, "op": op, "node": node, "request": request})
         except wasmhost.ModuleError as e:
             return {"error": f"Ecat: module error ({e})"}
 

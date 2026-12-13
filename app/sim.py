@@ -38,6 +38,21 @@ MAILBOX = ("device_access/soe/", "device_access/coe/")      # need at least PreO
 NO_MAILBOX = "Ecat: Invalid state (the device is in Init: no mailbox)"
 
 
+# CoE requests a device module answers (modules/sdk/coe.rs)
+COE_NODES = ("device_access/coe/sdo", "device_access/coe/object_dictionary_list", "device_access/coe/object_description",
+             "device_access/coe/entry_description")
+
+
+def _coe_text(node: str, req: dict) -> str:
+    """A CoE request for the access log."""
+    if node == "object_dictionary_list":
+        return f"CoE list {req.get('listType', 'length')}"
+    what = f"CoE 0x{req.get('objectIndex') or 0:04X}"
+    if node != "object_description":
+        what += f":{req.get('subIndex') or 0}" + (" complete" if "completeAccess" in str(req.get("flags", "")) else "")
+    return what + ("" if node == "sdo" else " " + node.split("_")[0] + " description")
+
+
 class Answer:
     """result: Data Layer result name ("OK", "INVALID_ADDRESS", ...); kind: "fbs" (bytes, type), "json"
     (value converted with type), "simple" (vtype, value) or None; note: what the log shows about it."""
@@ -433,10 +448,16 @@ class Sim:
             a = self._module_answer(pos, "SoE", "read", req, t)
             if a is not None:
                 return a
+        if sub in COE_NODES and self.devices:
+            a = self._module_answer(pos, "CoE", "read", req, t, node=sub.rsplit("/", 1)[1])
+            if a is not None:
+                return a
+            if self.master and pos is not None and "CoE" not in self.master.bus.devices[pos].protocols:
+                return Answer("FAILED", note=self._no_coe(pos))
         if pos is None:
             return None                  # addresses no device (e.g. slave_address_mapping): the node's own answer
         if self.master and pos not in self.rec_pos:
-            return Answer("FAILED", note=f"position {pos}: {sub} not simulated for this device yet")
+            return Answer("FAILED", note=self._no_coe(pos) if sub in COE_NODES else f"position {pos}: {sub} not simulated for this device yet")
         rpos = self.rec_pos.get(pos, pos)
         c = self._call(sub, rpos, req, "read")
         if c is not None and sub != "device_access/slave_online_info":
@@ -492,16 +513,22 @@ class Sim:
                           note=f"{where}: {bytes(data).hex(' ').upper()}")
         return None
 
-    def _module_answer(self, pos, protocol, op, req, t, value=None):
+    def _no_coe(self, pos):
+        d = self.master.bus.devices[pos] if self.master else None
+        if d and "CoE" in d.protocols:
+            return f"position {pos}: Ecat CoE: Protocol not supported (no object dictionary: upload the device's ESI on the page)"
+        return f"position {pos}: Ecat CoE: Protocol not supported (the ENI gives the device no CoE)"
+
+    def _module_answer(self, pos, protocol, op, req, t, value=None, node=""):
         """A device module's answer as an Answer, or None when no module handles it."""
         if pos is None:
             return None
         with self.lock:
             r = self.devices.mailbox(pos, protocol, op, {k: v for k, v in req.items()
-                                                         if k not in ("addressType", "address")})
+                                                         if k not in ("addressType", "address")}, node)
         if r is None:
             return None
-        what = f"{idn_text(req.get('idn'))} {req.get('elementFlags', '')}".strip() if protocol == "SoE" else protocol
+        what = f"{idn_text(req.get('idn'))} {req.get('elementFlags', '')}".strip() if protocol == "SoE" else _coe_text(node, req)
         if "error" in r:
             return Answer("FAILED", note=f"{what}: {r['error']} (module)")
         if op == "write":
@@ -553,6 +580,10 @@ class Sim:
             a = self._module_answer(pos, "SoE", "write", req, t, value)
             if a is not None:
                 return a
+        if sub == "device_access/coe/sdo" and self.devices:
+            a = self._module_answer(pos, "CoE", "write", req, t, value, "sdo")
+            if a is not None:
+                return a
         if sub == "device_access/soe/parameter":
             idn = req.get("idn")
             if (rpos, idn) not in self.rec.soe:
@@ -567,7 +598,7 @@ class Sim:
         if sub == "device_access/coe/sdo":
             key = (pos, req.get("objectIndex"), req.get("subIndex"))
             if (rpos,) + key[1:] not in self.rec.coe_entries:
-                return Answer("FAILED", note="not recorded")
+                return Answer("FAILED", note="not recorded" if pos in self.rec_pos or not self.master else self._no_coe(pos))
             with self.lock:
                 self.sdo_written[key] = bytes(req.get("data") or [])
             return Answer("OK", "json", value, t, note=f"CoE {key[1]:#06x}:{key[2]} := {bytes(req.get('data') or []).hex(' ').upper()}")

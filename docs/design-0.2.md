@@ -347,9 +347,34 @@ The behaviour proven in 0.1.2, moved to Rust:
 
 One module for all I/O: the channels come from the ENI, each is a terminal (§4.7). Status values are recognised by name
 (`status_of` in its `lib.rs`) and sent as a healthy device sends them. It is picked for every Rexroth device (vendor 36) no
-other module fits better; others are assigned on the page. No mailbox: CoE (below) is a later step.
+other module fits better; others are assigned on the page.
 
-The earlier plan, of which CoE and the slots are still open:
+**CoE (1.1.0, app 0.7.0).** The user uploads the device's ESI in the device's box; without it the device has no CoE and its I/O
+works the same. `modules/sdk/coe.rs` answers for the module, so the later cia402 module uses the same file.
+
+- Manifest: `"mailbox": ["CoE"]` and a data entry with `"kind": "coe"` (`.xml`, `.json`). For this kind the core converts and
+  checks the file, the module gets a compact dictionary (format in `coe.rs`), not XML.
+- **Parameter file** (`app/coe.py`, `ecat-sim-coe/1`): made once at the upload from the ESI's device with this vendor, product
+  and revision (else the next lower revision, with a note) and the ENI's startup writes. JSON, one entry per line, values as
+  numbers, texts or hex bytes. Stored as `devices/<name>/coe.json`; Download, edit, Upload again. The ESI itself is not kept.
+- **Order of the values:** ESI default (else 0 / empty), the file's value, then the ENI's startup writes (InitCmds), which the
+  module applies at every state change they belong to, as the real master sends them. Identity (0x1018) is the bus device's.
+  Written values stay until the simulated bus restarts.
+- **Requests:** object list (all list types), object and entry description, SDO read and write, complete access from subindex
+  0 and 1; write restrictions per EtherCAT state. Objects in the process data (0x6000, 0x7000, ...) show the process data.
+- **Checked against real devices:** for XB-EC-12, XI422202 and XI522001 the lists, types, lengths, access rights and names equal
+  what the same modules answered on the X3 (io-config's recording), except: the lengths of name and version texts, the
+  messages of 0x10F3, the reserved entries of 0x1C32/0x1C33, and the type number of two records on the XI422202.
+- **Error texts:** "Protocol not supported", "Unsupported access to an object", "Attempt to read a write only object" and "Subindex
+  does not exist" are the real master's; the other cases exist in its diagnostics (0C850047 to 0C85005B), their English wording is
+  not confirmed.
+- A file that doesn't fit the device any more (other ENI): the reason is in the device's box, the I/O runs without CoE.
+- Bench (Automation Core on the PC, 2 ms, eight devices, MOTION Running): 5268 requests, median 6.6 ms, no invalid telegram. A
+  request that meets the module's cycle makes that one device hold its values for the cycle (about 2 % of the requests).
+- Open: an entry that is a list (`ARRAY [0..9] OF DINT`, mostly drives) is hex bytes in the parameter file; the dictionaries of
+  plugged modules (slots, e.g. Elmo) are not merged in.
+
+The earlier plan, of which the slots are still open:
 
 ### 5.2b io-coupler: XB-EC-12 with XI modules (plan)
 
@@ -497,7 +522,8 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.5.4 | bus cycle started by the ctrlX scheduler (own task `ecatsim` with a watchdog, helper program), cycle time follows ctrlXAutomation (§12 point 3b) |
 | 0.6.0 | the devices run in a realtime bundle in the Automation Core, in the scheduler task `ecatsim` (§12 point 3b); the 0.5.4 helper is gone |
 | 0.6.1 | 0.6.0 also served the recorded `map` and `info` nodes of the areas, so MOTION got the wrong map with any bus other than the recorded one |
-| later | CoE for I/O devices; cia402 |
+| 0.7.0 | CoE for I/O devices: generic-io 1.1.0, object dictionary from the ESI, parameter file (§5.2) |
+| later | cia402 |
 
 ## 12. Open points
 

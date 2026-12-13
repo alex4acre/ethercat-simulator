@@ -6,6 +6,8 @@
 // app/machine.py: from_devices and to_devices). No logic in between.
 //   Op: outputs and inputs work. SafeOp: inputs work, the outputs are off (0). Below SafeOp: outputs off, inputs keep
 //   their last values.
+// CoE: with an object dictionary (the device's ESI or parameter file, sdk/coe.rs) the device answers SDO and SDO
+// information requests; without one it has no CoE, everything else works the same.
 // What the device says about itself is not a terminal: supply voltages and currents, "voltage ok", error and
 // overload bits, the DC cycle counter. Those come from the settings, as a healthy device sends them (the values of the
 // XB-EC-12 recorded on .22, 2026-12-10: 23986 mV, Periphery_voltage_ok 1, all others 0).
@@ -13,6 +15,8 @@
 #[path = "../../sdk/ecsm.rs"]
 #[macro_use]
 mod ecsm;
+#[path = "../../sdk/coe.rs"]
+mod coe;
 
 use ecsm::{Config, Device, Json, Terminals, Var};
 
@@ -36,6 +40,7 @@ struct Io {
     error: bool,
     al: i32,
     cycles: u64,
+    coe: Option<coe::Coe>,
 }
 
 /// Whether an input is the device's own status and not a channel: by its name, as Rexroth's ESI files name them.
@@ -81,13 +86,17 @@ impl Device for Io {
                 None => inputs.push((v.clone(), t.add_to(&short(v), &v.typ, v.bitsize, "", &format!("{}: input", cfg.name)))),
             }
         }
-        let mut io = Io { outputs, inputs, status, terminals: t, supply: true, error: false, al: 1, cycles: 0 };
+        let mut io = Io { outputs, inputs, status, terminals: t, supply: true, error: false, al: 1, cycles: 0, coe: coe::Coe::new(&cfg, "coe")? };
         io.apply(&cfg.settings);
-        ecsm::log(ecsm::INFO, &format!("{}: {} outputs, {} inputs, {} status values", cfg.name, io.outputs.len(), io.inputs.len(), io.status.len()));
+        ecsm::log(ecsm::INFO, &format!("{}: {} outputs, {} inputs, {} status values, {}", cfg.name, io.outputs.len(), io.inputs.len(), io.status.len(),
+            io.coe.as_ref().map_or("no object dictionary".to_string(), |c| format!("{} CoE objects", c.objects.len()))));
         Ok(io)
     }
 
-    fn transition(&mut self, _from: i32, to: i32) -> Result<(), String> {
+    fn transition(&mut self, from: i32, to: i32) -> Result<(), String> {
+        if let Some(c) = &mut self.coe {
+            c.transition(from, to);
+        }
         self.al = to;
         if to != 8 {
             self.terminals.from_buf.fill(0);
@@ -119,10 +128,13 @@ impl Device for Io {
                 Status::Zero => 0,
             });
         }
+        if let Some(c) = &mut self.coe {
+            c.cycle(out, inp);
+        }
     }
 
-    fn mailbox(&mut self, _req: &Json) -> Json {
-        ecsm::error("Ecat: Protocol not supported")
+    fn mailbox(&mut self, req: &Json) -> Json {
+        self.coe.as_mut().map_or_else(coe::none, |c| c.mailbox(req))
     }
 
     fn settings(&mut self, changes: &Json) -> Result<(), String> {
@@ -139,6 +151,7 @@ impl Device for Io {
             ("outputs", Json::num(self.outputs.len() as f64)),
             ("inputs", Json::num(self.inputs.len() as f64)),
             ("status_values", Json::num(self.status.len() as f64)),
+            ("coe_objects", Json::num(self.coe.as_ref().map_or(0, |c| c.objects.len()) as f64)),
             ("cycles", Json::num(self.cycles as f64)),
         ])
     }

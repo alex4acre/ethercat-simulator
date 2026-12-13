@@ -140,6 +140,29 @@ async function uploadData(dev, spec) {
   await loadBus();
 }
 
+async function downloadData(dev, spec) {
+  const r = await api("GET", `/devices/${encodeURIComponent(dev.name)}/data/${encodeURIComponent(spec.key)}`, undefined, { raw: true });
+  saveText(`${dev.name}-${dev.data[spec.key]}`, await r.text());
+}
+async function removeData(dev, spec) {
+  if (!UI.confirmWrite(`Remove ${spec.title || spec.key} of ${dev.name}`, RESTART)) return;
+  await api("DELETE", `/devices/${encodeURIComponent(dev.name)}/data/${encodeURIComponent(spec.key)}`);
+  banner(`${dev.name}: ${spec.title || spec.key} removed`, true);
+  await loadBus();
+}
+// The state of one data file of a device: its name (a parameter file: what it was made from), missing, or none
+function dataShown(dev, spec) {
+  const error = dev.data_errors[spec.key], info = dev.data_info[spec.key] || {};
+  if (error) return h("span", { class: "bad", title: error }, "not used");
+  if (!dev.data[spec.key]) return spec.required ? h("span", { class: "bad" }, "missing") : "none";
+  return info.objects ? `${info.objects} objects` + (info.source ? ` from ${info.source}` : "") : dev.data[spec.key];
+}
+function dataNote(dev, spec) {
+  const info = dev.data_info[spec.key] || {};
+  return [dev.data_errors[spec.key], info.note, spec.note, spec.per === "device" && !spec.note ? "One per device" : "",
+    spec.required ? "Needed to start the module" : ""].filter(Boolean).map((t) => t.replace(/\.$/, "")).join(". ");
+}
+
 const moduleOf = (dev) => (busData.modules.modules || []).find((m) => dev.module.startsWith(m.name + " "));
 const hex = (n) => n === undefined || n === null ? "" : "0x" + Number(n).toString(16).toUpperCase().padStart(8, "0");
 const STATUS_HINT = {
@@ -251,10 +274,13 @@ async function drawDevice(name) {
       dev.settings[s.key] = value;
     }, { hint: s.note || s.title }), (s.unit ? s.unit + ". " : "") + (s.note || ""), null, "set." + s.key];
   });
-  const data = (mod ? mod.data : []).map((spec) => [spec.title || spec.key,
-    h("span", {}, dev.data[spec.key] ? dev.data[spec.key] + " " : h("span", { class: "bad" }, "missing "),
-      button("Upload", `Upload ${spec.title || spec.key} (${(spec.types || []).join(", ")}) for ${dev.name}`, "upload", () => uploadData(dev, spec))),
-    (spec.per === "device" ? "One per device" : "") + (spec.required ? ", needed to start the module" : ""), null, "data." + spec.key]);
+  const data = (mod ? mod.data : []).filter((spec) => spec.kind !== "coe" || dev.protocols.includes("CoE")).map((spec) => [spec.title || spec.key,
+    h("div", { class: "data-file" }, h("div", {}, dataShown(dev, spec)), h("div", { class: "btn-row" },
+      button("Upload", `Upload ${spec.title || spec.key} (${(spec.types || []).join(", ")}) for ${dev.name}`, "upload", () => uploadData(dev, spec)),
+      spec.kind === "coe" && dev.data[spec.key] ? [
+        button("Download", `Save the parameter file of ${dev.name}: every object with its value, to edit and upload again`, "download", () => downloadData(dev, spec)),
+        button("Remove", `Remove the object dictionary; ${dev.name} has no CoE then`, "delete", () => removeData(dev, spec))] : null)),
+    dataNote(dev, spec), null, "data." + spec.key]);
   const masterAl = (ESM.find((e) => e[0] === busData.bus.state) || ["", 3])[1];
   parts.push(UI.settings([
     ["EtherCAT state", stateButtons(dev.al, (key, label, al) => deviceEsm(dev, key, label, al), masterAl), "This device only, never above the master's state; the master's next state change takes it along again"],
@@ -286,7 +312,7 @@ async function drawDevice(name) {
     parts.push(h("h4", { title: "What the module reports about its device" }, "Module state"),
       UI.settings(Object.entries(state).map(([k, v]) => [k, typeof v === "object" ? JSON.stringify(v) : String(v), ""])));
   }
-  if (dev.log && dev.log.length) parts.push(h("h4", { title: "The module's last log lines" }, "Module log"), h("pre", { class: "ui-wrap" }, dev.log.join("\n")));
+  if (dev.log && dev.log.length) parts.push(h("h4", { title: "The module's last log lines" }, "Module log"), h("pre", { class: "ui-wrap module-log" }, dev.log.join("\n")));
   if (!UI.busy(d.body)) d.body.replaceChildren(...parts);       // someone may have started typing meanwhile
 }
 

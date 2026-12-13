@@ -54,6 +54,11 @@ device (in its box); the same through the Data Layer with `admin/fieldbus_status
 master, not higher. SafeOp: inputs work, the drives ignore the outputs. Below SafeOp: no process data. Init: no mailbox,
 so no SoE/CoE and no DRIVE Connect. soe-servo 1.2.0 also shows the limits of bit values and lists.
 
+**0.7.0: CoE for I/O devices.** Upload a device's ESI file (.xml) in its box ("Object dictionary (CoE)"): the device then answers
+the CoE nodes `device_access/coe/...` (object list, descriptions, SDO read and write), as the real module does. The app makes a
+parameter file from the ESI and the ENI's startup parameters; Download it, change values and upload it again (.json). The ESI
+is optional: without it the device has no CoE and its I/O works the same.
+
 **0.6.0: run by the ctrlX scheduler.** The simulated devices and the realtime areas are in a realtime bundle that the
 Automation Core loads from this snap; the scheduler runs it in the task `ecatsim`, after MOTION's `ctrlXAutomation`. The
 first installation of a version with the bundle restarts the Automation Core (MOTION, PLC): install it with the axes off.
@@ -76,7 +81,7 @@ the logic is in the PLC. Names are `<device>/<channel>` as in the ENI; nothing h
 they change when the bus changes. Single values are also nodes (`.../input/data/...`, `.../output/data/...`). `Simulator/Valid` is on while process data is exchanged. They are also
 on the page ("Machine side"). In SafeOp and below the outputs are off there. A device's own status (supply voltages,
 `Periphery_voltage_ok`, `Error`, overload bits) is not wired: it reports a healthy device, or per its settings
-"Periphery supply present" and "Error". No CoE for I/O devices yet. Measured on the VM with the real library (4 ms cycle): output 7 ms, input
+"Periphery supply present" and "Error". Measured on the VM with the real library (4 ms cycle): output 7 ms, input
 4 ms on average; single values up to 49 ms while the VM was busy (the app's loop is not hard realtime).
 
 **It replaces the EtherCAT master app.** Only one app can own the master's paths: install it only on a ctrlX where
@@ -117,7 +122,8 @@ A ctrlX CORE app (snap, core24, Python 3.12 in the snap), made from ctrlx-baseli
 | `app/devnet.py`, `tools/sip_probe.py` | TCP ports for the modules, one address per device; stand-alone S/IP probe (a drive for DRIVE Connect from a VM) |
 | `app/rtbundle.py`, `native/bundle/` | the realtime bundle: the device modules and the realtime areas inside the Automation Core, run by the ctrlX scheduler in the task `ecatsim`; `app/wasmhost.py` + `app/dlnodes.py` on an own timer are the fallback. Before a build: `tools/rt_deps.sh` (Rexroth's realtime SDK, on request only, not in git) |
 | `native/cycle.c` | the native cycle loop (`app/_cycle.so`) |
-| `modules/` | `sdk/ecsm.rs` (module helper, no crates), `soe-servo/`, `generic-io/`, `build.sh` (compiles in the 24.04 container with rustc-1.97, zips to `app/data/modules`) |
+| `app/coe.py`, `app/xmlsafe.py` | CoE parameter files: from an ESI and the ENI's startup writes, checked, and the form the modules get |
+| `modules/` | `sdk/ecsm.rs` (module helper, no crates), `sdk/coe.rs` (CoE object dictionary for any module), `soe-servo/`, `generic-io/`, `build.sh` (compiles in the 24.04 container with rustc-1.97, zips to `app/data/modules`) |
 | `app/data/` | built-in bus (`default-eni.*`), modules, default device files (XCS2 .par) |
 | `tools/` | recording tools: `ecat_record.py` (REST), `dl_record.py` + `dl_json.py` (Data Layer client, run in a 24.04 container), `drive_dump.py` (SoE/CoE over the bus), `par_to_soe.py` (SoE parameters from a .par file), `args_record.py` (device calls), `make_recording.py` (merge -> app/data/master.jsonl) |
 | `app/provider.py` | the app's own Data Layer nodes |

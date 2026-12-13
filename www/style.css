@@ -21,3 +21,7 @@ h4 { margin: 12px 0 4px; }
 .dev-line > span { overflow-wrap: anywhere; }
 .dev-name { font-weight: 600; }
 @media (max-width: 700px) { .dev-line { grid-template-columns: 2em 1fr 5.5em; } .dev-line > :nth-child(3), .dev-line > :nth-child(5) { display: none; } }
+/* a device's data file: what it is, below it its buttons, all one width */
+.data-file > div + div { margin-top: 6px; }
+.btn-row { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
+.module-log { white-space: pre-wrap; }

@@ -84,6 +84,8 @@ class RequestHandler(ApiHandler):
         ("DELETE", r"/modules/([^/]+)", "delete_module"),
         ("PATCH", r"/devices/([^/]+)", "patch_device"),
         ("PUT", r"/devices/([^/]+)/data/([^/]+)", "put_device_data"),
+        ("GET", r"/devices/([^/]+)/data/([^/]+)", "get_device_data"),
+        ("DELETE", r"/devices/([^/]+)/data/([^/]+)", "delete_device_data"),
         ("GET", r"/devices/(\d+)/state", "get_device_state"),
         ("PUT", r"/devices/([^/]+)/ethercat-state", "put_device_ethercat_state"),
     ]
@@ -146,6 +148,14 @@ class RequestHandler(ApiHandler):
     def put_device_data(self, name, key):
         self.need("rw")
         self.send_json(200, core.put_device_data(name, key, self.q("file", key), self.read_body(MAX_UPLOAD)))
+
+    def get_device_data(self, name, key):
+        filename, data = core.get_device_data(name, key)
+        self.send_file(data, filename)
+
+    def delete_device_data(self, name, key):
+        self.need("rw")
+        self.send_json(200, core.delete_device_data(name, key))
 
     def get_device_state(self, pos):
         self.send_json(200, core.device_state(int(pos)))
