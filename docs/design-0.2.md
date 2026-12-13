@@ -687,6 +687,10 @@ socket (an app may not open one; the bundle, in the automation core, may).
   in the statistics of the cycle, lock free afterwards, other tasks normal, all devices still in Init. The two next starts and the
   0.10.0 start were normal. Cause unknown. Ruled out on the bench: users holding the shared areas (the 5th user blocks, not the
   owner). Next: note in memory which step the cycle is in, so that a hang names its place.
+- **20 switches SERVICE -> OPERATING on the X3 (0.10.1, 2026-12-13, axes off): all normal**, no task error, seven devices in Op and
+  MOTION Running after 15.3 to 15.5 s each. Not reproduced, so not solved: the hang came in the first start after installing the snap,
+  and a switch is not that start (the frame counter runs on, so the bundle and its port stay loaded). Next to try: starts after a
+  controller reboot and after a new install.
 - **After such a stop** the task stays off, also after Off -> Hybrid, until its error is reset in SERVICE: PUT (type empty)
   `scheduler/tasks/ecatsim/watchdog/cyclic/error-count/reset`. No restart of the automation core needed. The app doesn't do or say
   this yet. MOTION's stored errors need `diagnosis/confirm/all-errors` and SERVICE -> OPERATING.
