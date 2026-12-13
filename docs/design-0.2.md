@@ -675,3 +675,16 @@ socket (an app may not open one; the bundle, in the automation core, may).
 - **How the ctrlX master finds mailbox answers:** one bit per device in a cyclic LRD, through an FMMU on sync manager status
   0x080D **bit 0** (buffer written), not bit 3 (mailbox full). Found on the X3 2026-12-13: with bit 3 only, the drive stayed in
   PreOp with AL code 0 and SoE reads gave "Timeout", then "Response IDN mismatch". The tests now poll the same way.
+- **X3, 2026-12-13, 0.10.1 with the ctrlX EtherCAT master:** real XCS2 + simulated drive + five simulated I/O devices in Op; 15178 of
+  15178 frames back in 60 s; clock difference 0 throughout, measured delay 0.40 ms; parameters read through the master. MOTION
+  Running; the simulated axis enabled and moved +20, +100, -120 mm (1200 mm/min), exact end positions, no invalid telegram; the real
+  drive stayed off.
+- **OPEN: the task hung once.** In the first start of 0.10.1 (SERVICE -> OPERATING) tick 2576959 of `ecatsim` began and didn't end
+  before the watchdog (100 cycles) cancelled the task; the cancel went through 50 ms after the state switch had finished (4.4 s). Not
+  in the statistics of the cycle, lock free afterwards, other tasks normal, all devices still in Init. The two next starts and the
+  0.10.0 start were normal. Cause unknown. Ruled out on the bench: users holding the shared areas (the 5th user blocks, not the
+  owner). Next: note in memory which step the cycle is in, so that a hang names its place.
+- **After such a stop** the task stays off, also after Off -> Hybrid, until its error is reset in SERVICE: PUT (type empty)
+  `scheduler/tasks/ecatsim/watchdog/cyclic/error-count/reset`. No restart of the automation core needed. The app doesn't do or say
+  this yet. MOTION's stored errors need `diagnosis/confirm/all-errors` and SERVICE -> OPERATING.
+- MOTION reads P-0-3892 at boot; the simulated drive's .par doesn't have it: one warning (0C1F0000), no effect seen.
