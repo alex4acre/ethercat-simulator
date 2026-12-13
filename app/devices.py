@@ -79,10 +79,17 @@ class DeviceRun:
 class DeviceSet:
 
     def __init__(self, master, images: dict, data_dir: str = None, builtin_dir: str = None, log=print,
-                 cache_dir: str = None):
+                 cache_dir: str = None, only=None):
+        """only: the names of the simulated devices in hybrid mode (None: all). They start in Init; the real master
+        takes them up (app/line.py)."""
         self.master, self.bus, self.images, self.log = master, master.bus, images, log
+        self.only = None if only is None else set(only)
         self.data_dir, self.builtin_dir = data_dir, builtin_dir
         self.runs = [DeviceRun(d) for d in self.bus.devices]
+        for run in self.runs if only is not None else []:
+            run.al = 1
+            if run.device.name not in self.only:
+                run.status = "real"
         self.packages = []
         self.host = None
         self.loop = None
@@ -149,6 +156,8 @@ class DeviceSet:
         cfg = self._device_config()
         for run in self.runs:
             d = run.device
+            if run.status == "real":
+                continue
             want = (cfg.get(d.name) or {}).get("module")
             if want == "":
                 continue                                  # "no module" chosen on the page
@@ -242,7 +251,7 @@ class DeviceSet:
                 in_off, in_len, _ = self._slice(d, "in")
                 current = bytes(self.images.get("input", b""))[in_off:in_off + in_len]
                 run.inst.init(self.init_config(run), out_len, in_len, current)
-                for a, b in ((1, 2), (2, 4), (4, 8)):
+                for a, b in ((1, 2), (2, 4), (4, 8)) if self.only is None else ():
                     run.inst.transition(a, b)
                 run.inst.terminals()
                 run.status, run.error = "running", ""

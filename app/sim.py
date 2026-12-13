@@ -93,7 +93,10 @@ def autoinc_pos(request: dict, slaves: dict):
 class Sim:
 
     def __init__(self, recording, log_file: str = None, log_size=20000, clock=time.time, bus=None,
-                 data_dir: str = None, builtin_dir: str = None, app_log=print, cache_dir: str = None):
+                 data_dir: str = None, builtin_dir: str = None, app_log=print, cache_dir: str = None, hybrid=None):
+        """hybrid: the names of the simulated devices; the real master has the bus then, and this class only holds the process
+        images, the modules and the machine side."""
+        self.hybrid = hybrid
         self.rec = recording
         self.master = Master(bus) if bus is not None else None
         self.nodes = dict(recording.nodes)         # path -> node (recorded, or generated from the bus)
@@ -123,11 +126,13 @@ class Sim:
         self.devices = None               # app/devices.py: the device modules (with a bus and wasmtime)
         if self.master and (data_dir or builtin_dir):
             from app.devices import DeviceSet
-            self.devices = DeviceSet(self.master, self.images, data_dir, builtin_dir, log=app_log, cache_dir=cache_dir)
+            self.devices = DeviceSet(self.master, self.images, data_dir, builtin_dir, log=app_log, cache_dir=cache_dir, only=hybrid)
             self.areas.update(self.devices.areas)          # the machine side: from_devices, to_devices
             self.nodes.update({p: dict(n, kind="node", meta=None) for p, n in machine.nodes(self.areas).items()})
             self._set_valid()
-        self.drives = self._drives()      # bus position -> SoeDrive (0.1.2 behaviour, devices without a module)
+        if hybrid is not None:
+            self.al = {d.position: 1 for d in bus.devices if d.name in hybrid}
+        self.drives = {} if hybrid is not None else self._drives()      # bus position -> SoeDrive (0.1.2 behaviour, devices without a module)
 
     def _recorded_config(self, rpos) -> dict:
         return next((c.get("response") or {} for k, c in self.rec.calls.items()
