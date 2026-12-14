@@ -257,7 +257,7 @@ class Nodes(dlnodes.DlNodes):
         self.lost = False                        # the automation core was restarted: core builds the bus again
         self._armed_us = 0                       # the task's cycle time it was armed with; 0: not armed
         self._offered = 0.0
-        self._cycles = -1
+        self._cycles, self._late = -1, 0
         self._next_try = 0.0
         self.status.update(trigger="stopped", trigger_error="", watchdog="", avg_us=0, max_us=0, halted="", last_halt="")
 
@@ -405,8 +405,9 @@ class Nodes(dlnodes.DlNodes):
             raise ModuleError("the automation core was restarted")
         self._schedule(st)
         running = st["cycles"] != self._cycles
-        self._cycles = st["cycles"]
-        self._halted(running)
+        known, self._cycles = self._cycles >= 0, st["cycles"]
+        if known:                                # the first look can't say whether it runs
+            self._halted(running)
         if st["tripped"] and not self.status.get("tripped"):
             self.log(f"The devices were stopped: their cycle took longer than {self.cycle_ms:g} ms several times in a row")
         self.status.update(cycles=st["cycles"], trigger="scheduler" if running else "stopped", tripped=st["tripped"],
@@ -416,13 +417,14 @@ class Nodes(dlnodes.DlNodes):
         """The scheduler's watchdog stopped the task because a cycle didn't come back: it stays stopped until its error is reset
         in SERVICE. In hybrid mode all devices of the line are lost then, the real ones too: it looks like a broken cable."""
         n = 0
-        if not running:
-            try:
-                n = self.bus.read(ERRORS)
-                if n < self.WATCHDOG_LIMIT:      # late cycles only; it stands because of SERVICE or starts just now
-                    n = 0
-            except Exception:                    # no watchdog yet
-                pass
+        try:
+            late = self.bus.read(ERRORS)         # all late cycles since the last reset; the scheduler's limit is for those in a row
+            if running or late < self._late:
+                self._late = late
+            elif late - self._late >= self.WATCHDOG_LIMIT:
+                n = late - self._late            # else it stands because of SERVICE or starts just now
+        except Exception:                        # no watchdog yet
+            pass
         if not n:
             self.status["halted"] = ""
         elif not self.status.get("halted"):

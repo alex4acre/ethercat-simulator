@@ -34,7 +34,7 @@ def nodes(bus):
     n = Nodes.__new__(Nodes)                     # without the Data Layer library
     n.lines = []
     n.log, n.bus, n.cycle_ms, n.lost = n.lines.append, bus, 4.0, False
-    n._armed_us, n._offered, n._cycles, n._next_try = 0, 0.0, 0, 0.0
+    n._armed_us, n._offered, n._cycles, n._next_try, n._late = 0, 0.0, 0, 0.0, 0
     n.status = {"trigger_error": "", "watchdog": ""}
     return n
 
@@ -112,8 +112,11 @@ class RtBundleTest(unittest.TestCase):
         state["state"] = "OPERATING"
         self.check()                                           # not running yet, the late cycles still counted
         self.assertEqual(self.n.status["halted"], "")
+        self.bus.nodes[rtbundle.ERRORS] = late = Nodes.WATCHDOG_LIMIT + 50      # single ones over the weeks: they add up
         self.check(cycles=9)
-        self.bus.nodes[rtbundle.ERRORS] = Nodes.WATCHDOG_LIMIT + 1
+        self.check()
+        self.assertEqual(self.n.status["halted"], "")
+        self.bus.nodes[rtbundle.ERRORS] = late + Nodes.WATCHDOG_LIMIT + 1
         self.rt.trace = lambda: {"step": 7, "index": 1, "tick": 4711}
         self.check()
         self.check()

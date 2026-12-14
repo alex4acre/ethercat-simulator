@@ -711,3 +711,11 @@ socket (an app may not open one; the bundle, in the automation core, may).
   moved at the same time, +50/-25, -20/+30, -30/-5 mm at 1200 and 3000 mm/min, exact to the 5 decimals read, 0 invalid telegrams, task
   errors 0. The real axis stayed off. **The first start after the install stopped the task again** (error count 101, "between two cycles
   (cycle 657)"); reset recipe, then normal. So first starts after an install: stopped on 0.10.1 and 0.10.3, not on 0.10.2.
+- **0.10.4: watchdog reaction CONTINUE (user's go 2026-12-13), X3.** First start after the install, 10 switches and 4 reboots: the task
+  never stopped. Late cycles after the reboots: 4, 0, 1, 2, all single ("consecutive errors 1"), in the first seconds after the start; with
+  DISABLE three of the four boots would have lost the line. `error-count` adds up all of them, the scheduler's limit counts those in a row:
+  the page's "stopped" looks at the rise since the task last ran (after 0.10.4, not installed yet).
+- **Reboot: the line opens too late every time** (4 of 4: 0.6 to 6 s after the axis profile gave up); one SERVICE -> OPERATING cures it. Open: Waitstate.
+- **App update with the EtherCAT Master app running: the master stays in Init for good** (2 of 2: 0.10.2, 0.10.4), although it sees all
+  devices ("valid" topology, requested state op); a switch doesn't help, disabling and enabling the EtherCAT Master app does. With the
+  master app disabled during the update (0.10.3) it came up normally.
