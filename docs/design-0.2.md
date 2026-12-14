@@ -724,3 +724,7 @@ socket (an app may not open one; the bundle, in the automation core, may).
   the simulated ones exact, 0 invalid telegrams on all. **Late cycles:** 29 + 119, always single, nearly all while the real axis led two
   simulated ones; no effect on the bus. Likely cause: ctrlXAutomation (priority 23, same core) takes 304 us on average but up to
   846 us, and `ecatsim` (priority 29, 1 ms) needs its 51 to 438 us after it. Open: priority, core or cycle time of `ecatsim`.
+- **`ecatsim` at 2 ms instead of 1 ms (X3, 0.10.4, set by hand, 2026-12-13):** the same geared moves twice: 0 late cycles (about 150 at 1 ms),
+  0 invalid telegrams, same accuracy; ctrlXAutomation as loaded as before (up to 838 us). Set back to 1 ms: the devices run every 4th
+  tick, so by hand they ran only every 8 ms. For good: `line.TICK_US` 2000 and `Hybrid.WATCHDOG_LIMIT` 50 (still 100 ms).
+  In the same test 0.10.4 reported a false "stopped" in SERVICE (150 late cycles added up); the fix is committed, not installed.
