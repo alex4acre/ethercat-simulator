@@ -736,3 +736,8 @@ socket (an app may not open one; the bundle, in the automation core, may).
   Bench: the app never answers -> the scheduler goes on by itself after 60 s. Update with the master running: stuck in Init again (3 of 3),
   detected (`master_stuck`), cured by the button's steps (done over REST there, the button itself only tested with made-up answers).
   The wait uses `IScheduler4`; without RTTI the guard is the service's version range (1.1 or newer).
+- **A new ENI in Hybrid (X3, 0.10.5, 2026-12-14):** the user's new configuration had no `ElmoSim` any more and a new `Drive3` between the
+  simulated devices. The app read it, then refused ("not on the bus: ElmoSim") and the whole line was without an answer: the master saw 0
+  devices. The place to change it (Change mode, column "Is") wasn't found by the user. Proposed for 0.10.6, not started: Real / Simulated
+  radio buttons for each device in the Bus box with one Apply, devices that don't fit or are new marked on their line, selected devices that
+  are no longer in the ENI dropped with a note; the dialog keeps only the mode and the port.
