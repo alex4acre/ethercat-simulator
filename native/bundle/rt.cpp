@@ -42,7 +42,7 @@
 #include "celix/BundleActivator.h"
 #include "comm/datalayer/datalayer.h"
 #include "common/scheduler/callable_configurations_generated.h"
-#include "common/scheduler/i_scheduler3.h"
+#include "common/scheduler/i_scheduler4.h"
 #include "common/scheduler/state2_generated.h"
 
 #include "line_io.h"
@@ -57,6 +57,8 @@ namespace ecatsim {
 const char *const NODE = "ecat-sim-rt/call";
 const char *const FACTORY = "ecat-sim-rt";
 const char *const TASK = "ecatsim";
+const char *const BOOT_NAME = "EtherCAT Simulator";
+const uint64_t BOOT_MS = 60000;                  // the scheduler goes on by itself after this
 const size_t WASM_STACK = 64 * 1024;             // a scheduler task has 128 KB
 const uint64_t MEMORY_LIMIT = 32 * 1024 * 1024;  // as app/wasmhost.py
 const uint64_t GROWTH = 512 * 1024;              // what a module may still take within the cycle
@@ -326,7 +328,7 @@ class Factory : public ICallableFactory2 {
 
 class Component : public comm::datalayer::IProviderNode {
     comm::datalayer::IDataLayerFactory *dl = nullptr;
-    IScheduler3 *sched = nullptr;
+    IScheduler4 *sched = nullptr;
     comm::datalayer::IProvider *provider = nullptr;
     wasm_engine_t *engine = nullptr;
     std::mutex requests;                          // tables below; not held during a module call
@@ -338,6 +340,7 @@ class Component : public comm::datalayer::IProviderNode {
     std::thread worker;
     std::mutex state_lock;                        // sched_state: "off", "busy", "ok" or "failed <code>"
     std::string sched_state = "off";
+    std::string boot = "none";                    // the scheduler's wait at boot: "held", "released" or "failed <code>"
     const int64_t session = now_ns();             // another one: the automation core was restarted, all is gone
     void state(const std::string &s) { std::lock_guard<std::mutex> l(state_lock); sched_state = s; }
     std::string state() { std::lock_guard<std::mutex> l(state_lock); return sched_state; }
@@ -345,8 +348,8 @@ class Component : public comm::datalayer::IProviderNode {
   public:
     void set_dl(comm::datalayer::IDataLayerFactory *s) { if (s) dl = s; }
     void unset_dl(comm::datalayer::IDataLayerFactory *) {}
-    void set_sched(IScheduler3 *s) { if (s) sched = s; }
-    void unset_sched(IScheduler3 *) {}
+    void set_sched(IScheduler4 *s) { if (s) sched = s; }
+    void unset_sched(IScheduler4 *) {}
 
     celix_status_t init() { return CELIX_SUCCESS; }
     celix_status_t start() {
@@ -362,10 +365,12 @@ class Component : public comm::datalayer::IProviderNode {
         if (!engine) return CELIX_BUNDLE_EXCEPTION;
         provider = dl->createProvider();
         provider->registerNode(NODE, this);
+        hold_boot();                              // before the app can ask
         return comm::datalayer::STATUS_SUCCEEDED(provider->start()) ? CELIX_SUCCESS : CELIX_BUNDLE_EXCEPTION;
     }
     celix_status_t stop() {
         if (worker.joinable()) worker.join();
+        release_boot();
         schedule(0);
         provider->unregisterNode(NODE);
         std::lock_guard<std::mutex> l(requests);
@@ -377,6 +382,25 @@ class Component : public comm::datalayer::IProviderNode {
     celix_status_t deinit() { return CELIX_SUCCESS; }
 
   private:
+    // When ctrlX starts, the scheduler waits before OPERATING (the tasks run already) until the app says the bus is up (request 19),
+    // BOOT_MS at most: else MOTION gives up on the fieldbus before the line answers. Started later, this has no effect.
+    void hold_boot() {
+        SchedStatus r = SchedStatus::SCHED_E_WOULD_BLOCK;
+        for (int i = 0; i < 20 && r == SchedStatus::SCHED_E_WOULD_BLOCK; i++) {
+            if (i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            r = sched->registerBootupWaitstateComponent(SchedState::SCHED_STATE_OPERATING, BOOT_NAME, BOOT_MS);
+        }
+        boot = r == SchedStatus::SCHED_S_OK ? "held" : "failed " + std::to_string(int(r));
+    }
+    void release_boot() {
+        if (boot != "held") return;
+        SchedStatus r = SchedStatus::SCHED_E_WOULD_BLOCK;
+        for (int i = 0; i < 20 && r == SchedStatus::SCHED_E_WOULD_BLOCK; i++) {
+            if (i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            r = sched->unregisterBootupWaitstateComponent(SchedState::SCHED_STATE_OPERATING, BOOT_NAME);
+        }
+        if (r != SchedStatus::SCHED_E_WOULD_BLOCK) boot = "released";
+    }
     void schedule(uint32_t us) {
         if (us && factory) { state("ok"); return; }   // in already: the cycle time is a setting of the task
         if (factory) { sched->unregisterCallableFactory(factory, true); factory.reset(); }
@@ -538,7 +562,7 @@ class Component : public comm::datalayer::IProviderNode {
                 c = {b.cycles, b.busy, b.device_skips, b.rt_errors, b.sum_ns, b.max_ns, b.gap_max, b.tripped, {}}; memcpy(c.hist, b.hist, sizeof c.hist);
                 if (again) { b.cycles = b.busy = b.device_skips = b.rt_errors = b.sum_ns = 0; b.max_ns = b.last = b.gap_max = 0; memset(b.hist, 0, sizeof b.hist); }
             }
-            std::string s = "{\"sched\":\"" + state() + "\",\"session\":" + std::to_string(session) + ",\"tripped\":" + (c.tripped ? "true" : "false") +
+            std::string s = "{\"sched\":\"" + state() + "\",\"boot\":\"" + boot + "\",\"session\":" + std::to_string(session) + ",\"tripped\":" + (c.tripped ? "true" : "false") +
                 ",\"cycles\":" + std::to_string(c.cycles) + ",\"busy\":" + std::to_string(c.busy) +
                 ",\"device_skips\":" + std::to_string(c.skips) + ",\"rt_errors\":" + std::to_string(c.rt_errors) +
                 ",\"avg_us\":" + std::to_string(c.cycles ? c.sum / c.cycles / 1000.0 : 0) + ",\"max_us\":" + std::to_string(c.max / 1000) +
@@ -582,6 +606,7 @@ class Component : public comm::datalayer::IProviderNode {
             w.bytes(s.data(), s.size()); break;
         }
         case 18: { std::string s = bus->trace.text(now_ns()); w.bytes(s.data(), s.size()); break; }      // where the cycle is: takes no lock
+        case 19: release_boot(); w.bytes(boot.data(), boot.size()); break;
         default: throw Failure("unknown request");
         }
         return w.b;
@@ -609,7 +634,7 @@ class Activator {
         auto &c = mng->createComponent<Component>().setCallbacks(&Component::init, &Component::start, &Component::stop, &Component::deinit);
         c.createServiceDependency<comm::datalayer::IDataLayerFactory>(IDATALAYER_FACTORY_INTERFACE_NAME).setVersionRange(IDATALAYER_CONSUMER_RANGE)
             .setRequired(true).setCallbacks(&Component::set_dl, &Component::unset_dl);
-        c.createServiceDependency<IScheduler3>(COMMON_SCHED_CPP_INTERFACE_NAME).setVersionRange(COMMON_SCHED_CPP_INTERFACE_DEFAULT_CONSUMER_RANGE)
+        c.createServiceDependency<IScheduler4>(COMMON_SCHED_CPP_INTERFACE_NAME).setVersionRange(COMMON_SCHED_CPP_INTERFACE_DEFAULT_CONSUMER_RANGE)
             .setRequired(true).setCallbacks(&Component::set_sched, &Component::unset_sched);
     }
 };

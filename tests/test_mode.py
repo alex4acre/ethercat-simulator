@@ -129,6 +129,64 @@ class ModeTest(unittest.TestCase):
         self.assertIn("no configuration", c.mode_state()["error"])
         c.restart("still")
 
+    def watch(self, c, seconds, frames=True, **state):
+        """Every second, as main.py does."""
+        for _ in range(seconds):
+            self.now += 1
+            if frames:
+                c.dl.status["hybrid"]["frames"] += 500
+            self.bus.nodes[MASTER_STATE] = {"response": {"currentState": "init", "requestedState": "op", **state}}
+            c._watch_master()
+
+    def watched(self):
+        from unittest import mock
+        self.now = time.monotonic()
+        p = mock.patch("app.core.time.monotonic", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+        c, asked = self.core(), []
+        c.set_mode("hybrid", "XF10", IO)
+        c.dl = type("Dl", (), {"stop": lambda s: None, "status": {"hybrid": {"frames": 0}}})()
+        rtbundle.rt = type("Rt", (), {"release_boot": lambda s: asked.append(self.now) or "released"})()
+        self.addCleanup(setattr, rtbundle, "rt", None)
+        return c, asked
+
+    def test_ctrlx_waits_for_the_line_when_it_starts(self):
+        c, asked = self.watched()
+        self.watch(c, 20, frames=False)                                           # no line yet
+        self.assertEqual(asked, [])
+        self.watch(c, 5)
+        self.assertEqual(asked, [])
+        self.watch(c, 3, currentState="op")
+        self.assertEqual(len(asked), 1)                                           # once
+
+    def test_the_wait_ends_without_op(self):
+        c, asked = self.watched()
+        self.watch(c, 14)
+        self.assertEqual(asked, [])
+        self.watch(c, 5)
+        self.assertEqual(len(asked), 1)
+
+    def test_no_wait_in_the_other_modes(self):
+        c, asked = self.watched()
+        c.set_mode("off")
+        c.dl = None
+        c._watch_master()
+        self.assertEqual(len(asked), 1)
+
+    def test_master_stuck_in_init(self):
+        c, _ = self.watched()
+        self.watch(c, 40, frames=False)                                           # a cable that is out is not it
+        self.assertFalse(c.mode_state()["master_stuck"])
+        self.watch(c, 25)
+        self.assertFalse(c.mode_state()["master_stuck"])
+        self.watch(c, 10)
+        self.assertTrue(c.mode_state()["master_stuck"])
+        self.watch(c, 1, currentState="preop")
+        self.assertFalse(c.mode_state()["master_stuck"])
+        self.watch(c, 40, requestedState="init")                                  # somebody wants it so
+        self.assertFalse(c.mode_state()["master_stuck"])
+
     def hybrid_nodes(self, c):
         rt = rtbundle.rt = FakeRt()
         self.addCleanup(setattr, rtbundle, "rt", None)
@@ -153,13 +211,13 @@ class ModeTest(unittest.TestCase):
         n._run()
         self.assertEqual((n.status["hybrid"]["open"], n.status["hybrid"]["error"]), (False, "XF10: no such port"))
         size, = struct.unpack_from("<I", rt.setup)
-        self.assertEqual((rt.setup[4:4 + size], struct.unpack_from("<II", rt.setup, 4 + size)), (b"XF10", (4, 5)))   # devices every 4 ticks, 5 chips
+        self.assertEqual((rt.setup[4:4 + size], struct.unpack_from("<II", rt.setup, 4 + size)), (b"XF10", (2, 5)))   # devices every 2 ticks of 2 ms, 5 chips
         rt.refuse, n._retry = "", 0.0
         end = time.monotonic() + 5
         while not n.status["hybrid"].get("frames") and time.monotonic() < end:
             time.sleep(0.05)
         self.assertEqual((n.status["hybrid"]["open"], n.status["hybrid"]["al"]), (True, dict.fromkeys(IO, 1)))
-        self.assertEqual(n.task_us(), 1000)
+        self.assertEqual((n.task_us(), n.WATCHDOG_LIMIT), (2000, 50))                # a cycle that hangs is ended after 100 ms
         n._stop.set()
         n.line.stop()
         n._thread.join(5)

@@ -207,6 +207,7 @@ dc.key = ''; dcBusChanged();""")
       return json(c.task ? [c.task] : []);
     }
     if (path.endsWith('/error-count/reset')) { c.calls.push('reset ' + JSON.parse(o.body).type); c.halted = ''; return json(null); }
+    if (c.stuck && method === 'GET' && path.endsWith('api/v1/mode')) { const d = await (await real(url, o)).json(); return json({ ...d, master_stuck: c.master ? c.stuck : false }); }
     if (c.halted && method === 'GET' && path.endsWith('api/v1/mode')) { const d = await (await real(url, o)).json(); return json({ ...d, halted: c.halted }); }
     if (path.endsWith('/mode') && method === 'PUT' && !JSON.parse(o.body).check) c.calls.push('mode ' + JSON.parse(o.body).mode);
     return real(url, o);
@@ -259,6 +260,11 @@ dc.key = ''; dcBusChanged();""")
     b.shot("mode-halted")
     b.js("[...document.querySelectorAll('#mode button')].find((x) => x.textContent === 'Reset task').click()")
     b.check(b.until("cx.calls.join() === 'SERVICE,reset empty,OPERATING' && !$('mode').textContent.includes('This is a fault of the simulator')", timeout=20), "Reset task: SERVICE, reset, back")
+    b.js("cx.calls = []; cx.stuck = true")
+    b.check(b.until("$('mode').textContent.includes('stuck in Init')", timeout=10), "a master that doesn't start the bus is said")
+    b.shot("mode-stuck")
+    b.js("[...document.querySelectorAll('#mode button')].find((x) => x.textContent === 'Restart master').click(); setTimeout(() => { cx.stuck = false; }, 2500)")
+    b.check(b.until("cx.calls.join() === 'SERVICE,disable,enable,OPERATING' && !$('mode').textContent.includes('stuck in Init') && document.body.textContent.includes('The EtherCAT Master app was restarted')", timeout=30), "Restart master: SERVICE, off, on, back")
     for mode, calls in (("off", "SERVICE,mode off,OPERATING"), ("simulated", "SERVICE,disable,mode simulated,OPERATING")):
         b.js("cx.calls = []; " + opening)
         b.until(dlg + " !== null")

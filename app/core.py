@@ -69,6 +69,7 @@ def validate(cfg: dict) -> dict:
 
 
 class Core:
+    BOOT_WAIT, STUCK_AFTER = 15, 30        # s
 
     def __init__(self, data_dir: str, bus, recording_path: str, log_dir: str, log=print, first_mode: str = "simulated"):
         """first_mode: the mode of a new installation."""
@@ -84,6 +85,8 @@ class Core:
             self.settings.update({"mode": "simulated" if glob.glob(os.path.join(log_dir, "access-*.jsonl")) else first_mode})
         self.mode_error = ""               # why the mode doesn't work
         self._configured = (None, None)    # (file id, Bus) of the master's ENI
+        now = time.monotonic()             # _watch_master()
+        self._boot_done, self.master_stuck, self._frames, self._frames_at, self._answers_since, self._init_since = False, False, 0, now - 9, now, now
         self.log_path = os.path.join(log_dir, time.strftime("access-%Y%m%d-%H%M%S.jsonl"))
         self.data_dir = data_dir
         self.builtin_dir = os.path.dirname(recording_path)
@@ -207,18 +210,51 @@ class Core:
         self.dl.start()
 
     def check_realtime(self):
-        """Every few seconds: the bundle came later than the app, or the automation core was restarted and knows
+        """Every second: the bundle came later than the app, or the automation core was restarted and knows
         nothing of the bus any more. Both build the bus again, there."""
         if not self._served_on:
             return
         if not rtbundle.rt:
             if rtbundle.connect(self._served_on[0]):
+                self._boot_done = False
                 self.restart("the realtime bundle is there now")
             return
         if self.mode == "hybrid" and file_id(self._bus_path()) != self._bus_file:
             self.restart("the EtherCAT master has a new configuration")
         elif getattr(self.dl, "lost", False):
+            self._boot_done = False
             self.restart("the automation core was restarted")
+        self._watch_master()
+
+    def _watch_master(self):
+        """Hybrid mode, every second. (a) When ctrlX starts, the scheduler waits for the bus before OPERATING; it is let go on when the
+        master is in OP, or BOOT_WAIT s after the line answers (rt.cpp ends the wait after 60 s in any case). (b) After the line was
+        away for a while (update of this app) the master can stay in Init for good, although it sees every device again; only a
+        restart of the EtherCAT Master app helps: the page offers it."""
+        now, state, line_ = time.monotonic(), {}, self.dl.status.get("hybrid") or {} if self.dl else {}
+        if line_.get("frames", 0) != self._frames:
+            self._frames, self._frames_at = line_.get("frames", 0), now
+        if self.mode == "hybrid" and not self.mode_error:
+            try:
+                state = self.bus.read(MASTER_STATE)["response"]
+            except Exception:
+                pass
+        if now - self._frames_at > 3:
+            self._answers_since = now
+        if not self._boot_done:
+            up = state.get("currentState") == "op"
+            if self.mode != "hybrid" or self.mode_error or up or now - self._answers_since > self.BOOT_WAIT:
+                try:
+                    self._boot_done, said = True, rtbundle.rt.release_boot()
+                    if said == "released":
+                        self.log("ctrlX may go on starting: " + ("the bus is in OP" if up else "not waiting any longer" if self.mode == "hybrid" else "no line to wait for"))
+                    elif said.startswith("failed"):
+                        self.log(f"ctrlX doesn't wait for the simulated bus when it starts ({said})")
+                except Exception as e:
+                    self.log(f"wait at the start of ctrlX: {e}")
+        if not (state.get("requestedState") == "op" and state.get("currentState") == "init"):
+            self._init_since = now
+        self.master_stuck = min(now - self._init_since, now - self._answers_since) > self.STUCK_AFTER
 
     def update_config(self, changes: dict) -> dict:
         cfg = self.settings.update(changes)
@@ -235,7 +271,7 @@ class Core:
             task_ms = us / 1000.0 if us > 0 else None
         except Exception:                          # not readable (yet): the ENI's
             task_ms = None
-        if self.mode == "hybrid":                  # the devices at the bus cycle; the task answers frames every millisecond
+        if self.mode == "hybrid":                  # the devices at the bus cycle; the task answers frames more often
             bus = self.sim.master.bus if self.sim.master else None
             self.cycle = {"ms": (bus.cycle_us if bus and bus.cycle_us else 4000) / 1000.0, "source": "eni", "task_ms": task_ms, "warning": ""}
             return self.cycle
@@ -371,7 +407,7 @@ class Core:
         refused = self.mode == "simulated" and self.dl and MASTER_STATE in self.dl.status.get("rejected", [])
         return {"mode": self.mode, "error": self.mode_error or ("another app has the EtherCAT master's nodes: the EtherCAT Master app must be disabled in this mode" if refused else ""),
                 "port": self.config["port"], "ports": self.ports(), "line": self.dl.status.get("hybrid") if self.dl else None,
-                "halted": self.dl.status.get("halted", "") if self.dl else "",
+                "halted": self.dl.status.get("halted", "") if self.dl else "", "master_stuck": self.master_stuck,
                 "devices": [{"name": d.name, "position": d.position, "address": d.phys_addr, "simulated": d.name in chosen, "why_not": line.why_not(d),
                              "drive": bool(d.dc or "SoE" in d.protocols)}
                             for d in (bus.devices if bus else [])]}

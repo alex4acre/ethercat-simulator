@@ -18,7 +18,8 @@ import time
 from app import sii
 from app.eni import num
 
-TICK_US = 1000                        # the scheduler task's cycle time in hybrid mode: how long a frame waits at most
+TICK_US = 2000                        # the scheduler task's cycle time in hybrid mode: how long a frame waits at most. At 1 ms MOTION's task
+                                      # (same core, up to 0.85 ms) pushed it out of its slot; at the bus cycle an answer could come too late
 INIT, PREOP, BOOT, SAFEOP, OP = 1, 2, 3, 4, 8
 RAM = 0x0F00                          # process data from here on: simple I/O devices have it in the digital output registers
 ERROR = 0x10

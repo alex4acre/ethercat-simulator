@@ -107,6 +107,11 @@ class Rt:
         return json.loads(self.call(18)[4:])
 
 
+    def release_boot(self) -> str:
+        """ctrlX may go on starting (rt.cpp, hold_boot)."""
+        return self.call(19)[4:].decode()
+
+
 class Host(wasmhost.Host):
 
     def __init__(self, cache_dir):
@@ -486,7 +491,7 @@ class Nodes(dlnodes.DlNodes):
 class Hybrid(Nodes):
     """The real master has the bus. The bundle answers its frames on a network port for the simulated devices (app/line.py); here
     only the machine side is on the Data Layer."""
-    WATCHDOG_LIMIT = 100
+    WATCHDOG_LIMIT = 100000 // line.TICK_US  # 100 ms
 
     def __init__(self, *args, port="", **kw):
         super().__init__(*args, **kw)

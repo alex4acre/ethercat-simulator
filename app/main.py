@@ -60,7 +60,7 @@ def main():
     rt.every(5, core.settings.reload_if_changed)
     rt.every(5, core.update_cycle)
     if dl.provider is not None and os.environ.get("ECAT_SIM_RT", "1") != "0":
-        rt.every(5, core.check_realtime)
+        rt.every(1, core.check_realtime)
     rt.run()
 
 

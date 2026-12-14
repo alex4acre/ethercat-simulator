@@ -551,6 +551,8 @@ modules in separate processes with restricted rights, with less isolation. This 
 | 0.10.0 | Hybrid: SoE servo drives and devices with distributed clocks (§13) |
 | 0.10.1 | Hybrid: mailbox status bit 0 ("written"), which the ctrlX master polls for answers; 0.10.0 stayed in PreOp on the X3 |
 | 0.10.2 | The cycle marks its steps (request 18, no lock), so a stop by the watchdog names the place; the page says that the task was stopped and resets it |
+| 0.10.4 | The scheduler watchdog tolerates late cycles (CONTINUE) |
+| 0.10.5 | Realtime task at 2 ms in Hybrid; ctrlX waits at boot until the line is up (Waitstate, request 19, 60 s at most); Restart master when it is stuck in Init; no false "stopped" |
 
 ## 12. Open points
 

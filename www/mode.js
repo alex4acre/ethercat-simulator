@@ -58,6 +58,8 @@ function masterRow() {
   const shown = on === undefined ? "unknown" : on === null ? "not installed" : on ? "enabled" : "disabled";
   const wrong = (mode === "simulated" && on === true && "must be disabled in this mode: both would answer for the same bus")
     || (mode === "hybrid" && (on === false || on === null) && "must run in this mode: it is the master of the line");
+  if (modeData.master_stuck && !wrong) return ["EtherCAT Master app", bad("stuck in Init", "It sees every device of the line, but doesn't start the bus"), h("span", {}, "The line answers, but the master doesn't start it. This happens when the simulator was updated while the master ran. ",
+    button("Restart master", "ctrlX to SERVICE, the EtherCAT Master app off and on, ctrlX back. Axes must be switched off", null, restartMaster))];
   return ["EtherCAT Master app", wrong ? bad(shown, wrong) : shown, wrong ? `It ${wrong}. Change mode puts it right` : ctrlx.note || (mode === "simulated" ? "The simulator does its work" : mode === "hybrid" ? "The master of the line" : "Yours to enable or disable")];
 }
 function lineRows() {
@@ -102,6 +104,19 @@ async function resetTask() {
     try { await ctrlxCall("Reset of the task's error", "PUT", TASK_RESET, { type: "empty" }); } finally { await goTo(before); }
     banner("The simulator's task is reset", true);
   } finally { modeBusy = false; await loadBus().catch(() => {}); }
+}
+async function restartMaster() {
+  if (modeBusy) return;
+  const before = await schedulerState();
+  if (!await UI.confirmWrite("Restart the EtherCAT Master app?", "ctrlX goes to SERVICE, the app is disabled and enabled, ctrlX goes back: MOTION, the PLC and all other realtime apps stop meanwhile. "
+    + "It takes about a minute.")) return;
+  modeBusy = true;
+  try {
+    await axesOff();
+    await goTo("SERVICE");
+    try { try { await setMaster(false); } finally { await setMaster(true); } } finally { await goTo(before); }
+    banner("The EtherCAT Master app was restarted", true);
+  } finally { modeBusy = false; await readCtrlx(); await loadBus().catch(() => {}); }
 }
 /** After every bus poll (app.js). ctrlX's side is read every 15 s. */
 function modeChanged() {
