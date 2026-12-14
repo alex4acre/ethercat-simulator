@@ -719,3 +719,8 @@ socket (an app may not open one; the bundle, in the automation core, may).
 - **App update with the EtherCAT Master app running: the master stays in Init for good** (2 of 2: 0.10.2, 0.10.4), although it sees all
   devices ("valid" topology, requested state op); a switch doesn't help, disabling and enabling the EtherCAT Master app does. With the
   master app disabled during the update (0.10.3) it came up normally.
+- **Real and simulated axes geared together (X3, 0.10.4, 2026-12-13).** gear-in-pos, setpoint, relative. Axis_1 (real) leading Elmo_1 1:1 and
+  Elmo_2 -1:2, then Elmo_1 leading Axis_1 1:1; +1, +9, -10 mm at 10 mm/s. At the end of each move the real axis within 0.001 mm,
+  the simulated ones exact, 0 invalid telegrams on all. **Late cycles:** 29 + 119, always single, nearly all while the real axis led two
+  simulated ones; no effect on the bus. Likely cause: ctrlXAutomation (priority 23, same core) takes 304 us on average but up to
+  846 us, and `ecatsim` (priority 29, 1 ms) needs its 51 to 438 us after it. Open: priority, core or cycle time of `ecatsim`.
