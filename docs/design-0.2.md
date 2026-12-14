@@ -730,3 +730,9 @@ socket (an app may not open one; the bundle, in the automation core, may).
   0 invalid telegrams, same accuracy; ctrlXAutomation as loaded as before (up to 838 us). Set back to 1 ms: the devices run every 4th
   tick, so by hand they ran only every 8 ms. For good: `line.TICK_US` 2000 and `Hybrid.WATCHDOG_LIMIT` 50 (still 100 ms).
   In the same test 0.10.4 reported a false "stopped" in SERVICE (150 late cycles added up); the fix is committed, not installed.
+- **0.10.5 on the X3 (2026-12-13):** 5 switches and 4 reboots normal, **MOTION Running by itself after 4 of 4 reboots** (0.10.4: 0 of 4), 0 late cycles;
+  the geared moves with the real axis twice: 0 late cycles, 0 invalid telegrams, within 0.0015 mm. The master goes to OP only with the
+  switch to OPERATING, so the wait at boot always lasts the full 15 s after the line answers (`Core.BOOT_WAIT`): could be shorter, not tried.
+  Bench: the app never answers -> the scheduler goes on by itself after 60 s. Update with the master running: stuck in Init again (3 of 3),
+  detected (`master_stuck`), cured by the button's steps (done over REST there, the button itself only tested with made-up answers).
+  The wait uses `IScheduler4`; without RTTI the guard is the service's version range (1.1 or newer).
